@@ -1447,6 +1447,7 @@
     let _gossipQueue = [];
     let _thoughtsById = {};
     let _gossipBeats = [];
+    let _gossipTopic = "";
     let _pendingReply = null;
     let _gossipFetchAt = 0;
     let _gossipAcc = 0;
@@ -2226,6 +2227,20 @@
       return true;
     }
 
+    function officeTakeBeat() {
+      if (!_gossipBeats.length) return null;
+      let idx = 0;
+      if (_gossipTopic && _gossipBeats.length > 1) {
+        const alt = _gossipBeats.findIndex((b) => String((b && b.topic) || "") !== _gossipTopic);
+        if (alt > 0) idx = alt;
+      }
+      const beat = _gossipBeats[idx];
+      _gossipBeats.splice(idx, 1);
+      _gossipBeats.push(beat);
+      _gossipTopic = String((beat && beat.topic) || "");
+      return beat;
+    }
+
     function tickOfficeGossip(dt) {
       OFFICE_STAFF.forEach((s) => {
         const a = _officeActors[s.id];
@@ -2289,8 +2304,8 @@
       if (!idle.length) return;
       const idleIds = new Set(idle.map((a) => a.id));
       if (_gossipBeats.length && Math.random() < 0.62) {
-        const beat = _gossipBeats[0];
-        _gossipBeats.push(_gossipBeats.shift());
+        const beat = officeTakeBeat();
+        if (!beat) return;
         const speaker = _officeActors[beat.who];
         if (speaker && idleIds.has(speaker.id) && officeSpeak(speaker, beat.line, 9.5)) {
           if (idleIds.has(beat.reply_who) && beat.reply_who !== beat.who) {
@@ -2417,12 +2432,21 @@
       if (pose === "silent" || pose === "failed") return home;
       if (actor.shift) return officeWorkTarget(actor);
       if (_officeScene === "camp") {
+        const here = { x: actor.x, y: actor.y };
+        const free = (pt) => !officeBusy(pt, actor.id, OFFICE_SPACE * 0.9);
         const campRoll = Math.random();
-        if (campRoll < 0.5) return home;
-        if (campRoll < 0.72) return officeSlot(CAMP_SPOTS.fire, actor.id);
-        const campPool = officeCandidates(actor);
-        const campOpen = campPool.filter((p) => !officeBusy(p, actor.id, OFFICE_SPACE));
-        return campOpen.length ? campOpen[Math.floor(Math.random() * campOpen.length)] : home;
+        let choice = home;
+        if (campRoll < 0.5) choice = home;
+        else if (campRoll < 0.72) choice = officeSlot(CAMP_SPOTS.fire, actor.id);
+        else {
+          const campOpen = officeCandidates(actor).filter(free);
+          choice = campOpen.length ? campOpen[Math.floor(Math.random() * campOpen.length)] : home;
+        }
+        if (!free(choice)) {
+          const campOpen = officeCandidates(actor).filter(free);
+          choice = campOpen.length ? campOpen[Math.floor(Math.random() * campOpen.length)] : here;
+        }
+        return choice;
       }
       const roll = Math.random();
       const stayHome = actor.id === "cio" ? 0.72 : pose === "stale" ? 0.42 : 0.58;
@@ -2491,10 +2515,22 @@
           gossipT: 0,
           chatterI: i % 3,
           wait: 0.3 * i,
+          stuck: 0,
           faceLeft: false,
         };
         if (el) officePlace(el, jitter.x, jitter.y, false);
       });
+    }
+
+    function officeHalt(actor) {
+      actor.tx = actor.x;
+      actor.ty = actor.y;
+      actor.stuck = 0;
+      actor.wait = officeWait(actor.pose);
+      if (!actor.el) return;
+      actor.el.dataset.moving = "0";
+      officePlace(actor.el, actor.x, actor.y, actor.faceLeft);
+      officeApplyBubble(actor);
     }
 
     function tickOffice(dt) {
@@ -2534,6 +2570,13 @@
         a.x += ((a.tx - a.x) / dist) * step;
         a.y += ((a.ty - a.y) / dist) * step;
         officeSeparate(a);
+        const left = officeDist(a, { x: a.tx, y: a.ty });
+        if (left > dist - 0.05) a.stuck = (a.stuck || 0) + dt;
+        else a.stuck = 0;
+        if ((a.stuck || 0) > 1.1) {
+          officeHalt(a);
+          return;
+        }
         a.el.dataset.moving = "1";
         officePlace(a.el, a.x, a.y, a.faceLeft);
       });

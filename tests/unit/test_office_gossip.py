@@ -208,6 +208,8 @@ async def test_fill_cache_uses_local_http_and_stores_thoughts(
         async def post(self, url, headers=None, json=None):
             assert "/chat/completions" in url
             assert json["max_tokens"] <= 180
+            assert "말투만" in json["messages"][0]["content"]
+            assert "초안" in json["messages"][1]["content"]
             return _Resp()
 
     monkeypatch.setattr(mod.httpx, "AsyncClient", _Client)
@@ -315,7 +317,7 @@ async def test_next_office_gossip_returns_beats() -> None:
     assert any(b["who"] == "cio" for b in out["beats"])
 
 
-def test_llm_overlay_does_not_drop_ticker_lines() -> None:
+def test_llm_overlay_keeps_the_draft_ticker() -> None:
     from app.office import gossip as mod
 
     remember_office_desk(desk_facts_from_summary(_blocked_cba_summary()))
@@ -323,7 +325,12 @@ def test_llm_overlay_does_not_drop_ticker_lines() -> None:
         {"cio": "커피 또 내렸어.", "devils_advocate": "BHP는 아니지. 보류가 맞아."}
     )
     assert "CBA" in merged["cio"]
-    assert "BHP" in merged["devils_advocate"]
+    assert "CBA" in merged["devils_advocate"]
+    assert "BHP" not in merged["devils_advocate"]
+    kept = mod._merged_thoughts(
+        {"devils_advocate": "오늘 CBA는 보류야. 내가 말린 거야."}
+    )
+    assert kept["devils_advocate"] == "오늘 CBA는 보류야. 내가 말린 거야."
 
 
 def test_week_review_covers_several_names() -> None:
@@ -391,3 +398,96 @@ def test_week_review_from_records_splits_blocked_and_closes() -> None:
     assert week["losers"][0]["s"] == "NVDA"
     assert week["winners"][0]["s"] == "AMD"
     assert week["winners"][0]["pnl"] == 30.0
+
+
+def test_sayings_cover_every_seat_and_situation() -> None:
+    from app.agents.activity import AGENT_ORDER
+    from app.office.sayings import SAYINGS, sayings_for, spoken
+
+    assert len(SAYINGS) == 60
+    assert {row.id for row in SAYINGS} == set(range(1, 61))
+    bodies = [row.text for row in SAYINGS]
+    assert len(set(bodies)) == 60
+    for row in SAYINGS:
+        line = spoken(row)
+        assert row.author in line
+        assert row.text in line
+        assert len(line) <= 120
+        assert not any("A" <= ch <= "Z" for ch in line)
+    for situation in ("cash", "loss", "greed", "risk_off", "win", "camp"):
+        for role in AGENT_ORDER:
+            assert sayings_for(situation, role), (situation, role)
+
+
+def test_lesson_uses_a_saying_that_fits_the_book() -> None:
+    from app.office.sayings import situation_of, wisdom_lines
+
+    facts = desk_facts_from_summary(
+        {
+            "portfolio": {"daily_pnl_pct": -1.5, "cash_pct": 80},
+            "cio": {"portfolio_action": "STAY_CASH", "market_regime": "NEUTRAL"},
+        }
+    )
+    assert situation_of(facts) == "loss"
+    lines = wisdom_lines(facts)
+    assert len(lines) == 7
+    assert len(set(lines.values())) == 7
+    pool = thought_pool_from_facts(facts)
+    assert lines["cio"] in pool["cio"]
+    lesson = next(t for t in dialogue_threads(facts) if t["topic"] == "lesson")
+    assert lesson["line"] in set(lines.values())
+    assert lesson["tick"] == ""
+    assert "그 문장" in lesson["reply"]
+
+
+def test_ticker_picks_a_stable_wording() -> None:
+    from app.office.gossip import _line
+
+    again = _line("suggested", "market_intelligence", tick="AMD")
+    assert again == _line("suggested", "market_intelligence", tick="AMD")
+    wordings = {
+        _line("suggested", "market_intelligence", tick=tick).replace(tick, "T")
+        for tick in ["AMD", "IONQ", "CBA", "NVDA", "BHP", "AAPL", "MSFT", "TSLA", "PLTR", "SMCI"]
+    }
+    assert len(wordings) >= 2
+
+
+def test_suggested_threads_do_not_share_one_sentence() -> None:
+    ticks = ["AMD", "IONQ", "CBA", "NVDA", "BHP", "AAPL"]
+    facts = desk_facts_from_summary(
+        {
+            "portfolio": {"daily_pnl_pct": 0.0, "cash_pct": 80},
+            "cio": {"portfolio_action": "STAY_CASH", "market_regime": "NEUTRAL"},
+            "agents": {
+                "quant_strategist": {
+                    "payload": {
+                        "symbol_views": [
+                            {"symbol": tick, "entry_zone": {"min": 1, "max": 2}} for tick in ticks
+                        ]
+                    }
+                }
+            },
+        },
+        week={"suggested": ticks, "blocked": [], "winners": [], "losers": [], "regimes": []},
+    )
+    first = dialogue_threads(facts)
+    assert [t["line"] for t in dialogue_threads(facts)] == [t["line"] for t in first]
+    threads = [t for t in first if t["topic"] == "suggested"]
+    assert len(threads) >= 4
+    skeletons = {t["line"].replace(t["tick"], "T") for t in threads}
+    assert len(skeletons) >= 2
+
+
+def test_paraphrase_stamps_the_matching_turn_only() -> None:
+    facts = desk_facts_from_summary(_blocked_cba_summary())
+    draft = role_thoughts_from_facts(facts)["cio"]
+    para = "나는 CBA 결재를 냈는데, 반대해서 결국 못 샀어."
+    stamped = dialogue_threads(facts, {"cio": para})
+    cio_replies = [t["reply"] for t in stamped if t.get("reply_who") == "cio"]
+    assert para in cio_replies
+    assert draft not in cio_replies
+    rejected = dialogue_threads(
+        facts, {"cio": "BHP는 내가 승인했는데, 반대해서 결국 못 샀어."}
+    )
+    assert all("BHP" not in (t.get("reply") or "") for t in rejected)
+    assert any(draft == t.get("reply") for t in rejected)

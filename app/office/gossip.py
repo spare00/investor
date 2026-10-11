@@ -9,6 +9,9 @@ Local LLM only, never on the committee path:
 
 Idle speech is role-thoughts grounded in the last dashboard book
 (CIO worries about losses, Devil objects to buying a bad tape, …).
+Named reviews pick one of a few wordings per topic and ticker.
+Each seat also gets one judgment saying that fits the book, and one lesson
+says it aloud. A local model may paraphrase a draft, keeping its tickers and figures.
 Coffee-chat is only the last resort when no desk facts exist.
 """
 
@@ -19,6 +22,7 @@ import json
 import os
 import re
 import time
+import zlib
 from datetime import UTC, datetime
 from typing import Any
 
@@ -27,6 +31,7 @@ import httpx
 from app.agents.activity import AGENT_ORDER, AGENT_SHORT, snapshot_agent_activity
 from app.core.config import Settings, get_settings
 from app.core.logging import get_logger
+from app.office.sayings import lesson_fields, wisdom_lines
 from app.office.week import reset_office_week_for_tests
 
 logger = get_logger(__name__)
@@ -747,6 +752,190 @@ def _clips_from_summary(data: dict[str, Any]) -> dict[str, Any]:
     }
 
 
+_VARIANTS: dict[tuple[str, str], tuple[str, ...]] = {
+    ("blocked", "market_intelligence"): (
+        "야, 지난주에 {tick} 건의했었는데 기억나?",
+        "지난주 {tick} 건의, 아직 장부에 그대로야.",
+        "{tick} 건의는 내가 올렸는데, 회의에서 멈췄지.",
+    ),
+    ("blocked", "cio"): (
+        "{tick}는 내가 승인했는데, 반대해서 결국 못 샀어.",
+        "{tick} 결재는 났는데, 반대가 막아서 못 샀어.",
+        "{tick}는 괜찮다 했는데, 반대해서 결국 못 샀어.",
+    ),
+    ("blocked", "devils_advocate"): (
+        "{tick}는 아니지. 보류가 맞아.",
+        "{tick}는 보류로 두는 게 맞았어.",
+        "보류가 정답이야. {tick}는 오늘 종목이 아니야.",
+    ),
+    ("blocked", "risk_manager"): (
+        "{tick}는 못 사. 한도가 먼저야.",
+        "{tick} 한도가 막았어. 오늘은 못 사.",
+        "규칙은 {tick}를 못 사게 해. 한도가 먼저야.",
+    ),
+    ("blocked_push", "cio"): (
+        "{tick} 밀었는데 또 막혔어. 답답하네.",
+        "{tick} 다시 밀었더니 또 막혔어.",
+        "{tick}는 들어가자 했는데, 이번에도 막혔어.",
+    ),
+    ("suggested", "market_intelligence"): (
+        "지난주에 {tick}도 건의했었는데, 뉴스만 보고 끝났어.",
+        "{tick} 건의는 올렸는데, 기사 스크랩에서 멈췄어.",
+        "건의했던 {tick}, 뉴스만 보고 회의는 넘어갔어.",
+    ),
+    ("suggested", "cio"): (
+        "{tick} 사고 싶었는데, 오늘은 현금이 더 편해서 참았어.",
+        "{tick}는 마음에 들었는데, 현금으로 넘겼어.",
+        "오늘은 {tick} 대신 현금을 쥐고 있기로 했어.",
+    ),
+    ("suggested", "quant_strategist"): (
+        "{tick} 존 내가 그어 뒀는데 안 들어갔어.",
+        "{tick} 자리 표시는 해 뒀어. 진입은 없었어.",
+        "{tick} 봉이 존 밖이라, 나는 그냥 뒀어.",
+    ),
+    ("suggested", "universe_manager"): (
+        "{tick}는 워치에 있어. 자리는 아직 비었고.",
+        "{tick} 이름은 워치에 올려 뒀어. 오늘은 비어 있고.",
+        "{tick}는 명단에만 있어. 자리는 아직이야.",
+    ),
+    ("loss", "cio"): (
+        "이번 주 {tick} {pnl}. 솔직히 아깝다.",
+        "{tick}가 이번 주 {pnl}이야. 오래 붙잡은 탓이야.",
+        "{tick} {pnl}. 그 자리는 일찍 접었어야 해.",
+    ),
+    ("loss", "risk_manager"): (
+        "{tick} 손절이 한도 지킨 거야. 욕하지 마.",
+        "{tick}는 손절로 자른 거야. 아깝다고 규칙 깨지 마.",
+        "손절은 내가 한 거야. {tick} 한도를 지키려고.",
+    ),
+    ("loss", "quant_strategist"): (
+        "{tick} 존이 짧았어. 내가 타이트하게 잡았지.",
+        "{tick}는 존을 짧게 그어두서 빨리 나왔어.",
+        "{tick} 차트는 존 안에서 버틸 자리가 없었어.",
+    ),
+    ("win", "quant_strategist"): (
+        "{tick} 존이 먹혔지. 이번엔 차트가 착했어.",
+        "{tick}는 내가 그어 둔 자리가 맞았어.",
+        "{tick} 봉이 존 안에서 버텼어.",
+    ),
+    ("win", "cio"): (
+        "{tick} 이번 주 플러스였어. 이런 날은 조용히 넘기자.",
+        "{tick}는 잘 나갔어. 더 욕심내진 말자.",
+        "{tick} 덕에 이번 주가 덜 아프네.",
+    ),
+    ("win", "universe_manager"): (
+        "{tick}는 워치에 남겨 두자. 이름 빼면 또 찾게 돼.",
+        "{tick} 이름은 워치에 그대로 두자.",
+        "{tick}는 명단에서 빼지 마. 다시 보게 돼.",
+    ),
+    ("sell", "cio"): (
+        "{tick} 팔고 싶었는데, 반대해서 못 팔았어.",
+        "{tick}는 정리하고 싶었는데, 반대가 붙잡았어.",
+        "{tick} 던지자는 건 내 의견이었는데, 못 팔았어.",
+    ),
+    ("sell", "devils_advocate"): (
+        "{tick} 지금 던지지 마. 타이밍이 아니야.",
+        "{tick}는 지금 팔 자리가 아니야.",
+        "아직 {tick} 손 떼지 마. 타이밍이 아니야.",
+    ),
+    ("dumped", "cio"): (
+        "{tick}는 정리하자고 내가 말했어.",
+        "{tick} 정리는 내가 사인했어.",
+        "{tick}는 들고 있을 자리가 아니었어.",
+    ),
+    ("news", "market_intelligence"): (
+        "{tick} 기사 났는데, 우리랑은 조용하네.",
+        "{tick} 헤드라인은 있는데, 우리 자리랑은 멀어.",
+        "{tick} 소식은 봤어. 매수랑은 별개야.",
+    ),
+    ("week", "cio"): (
+        "한 주 손익이 {pnl}이야. 그 정도면 내가 아는 한 주야.",
+        "이번 주 성적표는 {pnl}. 내가 결재한 한 주야.",
+        "한 주가 {pnl}로 끝났어. 더 포장하지 말자.",
+    ),
+    ("week_plain", "cio"): (
+        "한 주 정리나 해보자. 나는 결론만 들을게.",
+        "숫자만 모아 와. 한 주 결론은 내가 들을게.",
+        "이번 주 마무리는 결론만 보자.",
+    ),
+    ("week", "macro_strategist"): (
+        "한 주 바람은 {wind} 쪽이었어. 창밖이 그랬어.",
+        "이번 주 큰 그림도 {wind} 쪽이었어.",
+        "창밖 바람은 내내 {wind} 쪽이었어.",
+    ),
+    ("week", "universe_manager"): (
+        "명단만 다시 맞춰 보자. 자리는 그다음이야.",
+        "이름 정리부터 하자. 진입은 그다음이야.",
+        "워치만 다시 맞추자. 오늘은 자리 얘기 말고.",
+    ),
+    ("week_camp", "macro_strategist"): (
+        "주말이야. 텐트 치고 한 주 바람이나 정리하자.",
+        "장 쉬니까 텐트에서 한 주만 훑자.",
+        "주말 바람부터 보자. 버튼은 내일 얘기야.",
+    ),
+    ("week_camp", "universe_manager"): (
+        "장은 쉬니까 워치 이름만 다시 보자.",
+        "주말이니 명단만 털자. 자리는 월요일이고.",
+        "워치 먼지만 턴다. 오늘은 매수 얘기 없어.",
+    ),
+}
+
+
+def _line(topic: str, role: str, *, tick: str = "", pnl: str = "", wind: str = "") -> str:
+    """Stable wording for one topic, role, and ticker. Same inputs stay put."""
+    options = _VARIANTS[(topic, role)]
+    salt = tick or wind or pnl or topic
+    idx = zlib.crc32(f"{topic}|{role}|{salt}".encode()) % len(options)
+    return options[idx].format(tick=tick, pnl=pnl, wind=wind)
+
+
+def _fact_tokens(line: str) -> tuple[set[str], set[str]]:
+    tickers = {m.group(0).upper() for m in _TICKER.finditer(line or "")}
+    numbers = set(re.findall(r"[+-]\d+", line or ""))
+    return tickers, numbers
+
+
+def _accept_paraphrase(template: str, line: str) -> bool:
+    """Keep a rewrite only when it still names the draft's tickers and figures."""
+    text = _clean_line(line)
+    if not text or not _is_spoken(text):
+        return False
+    need_ticks, need_nums = _fact_tokens(template)
+    got_ticks, got_nums = _fact_tokens(text)
+    return got_ticks == need_ticks and got_nums == need_nums
+
+
+def _stamp_paraphrases(
+    threads: list[dict[str, str]],
+    facts: dict[str, Any],
+    thoughts: dict[str, str] | None,
+) -> list[dict[str, str]]:
+    """Drop a kept paraphrase onto the thread turn that used that draft."""
+    if not thoughts:
+        return threads
+    drafts = role_thoughts_from_facts(facts)
+    swaps: dict[str, tuple[str, str]] = {}
+    for agent, para in thoughts.items():
+        draft = drafts.get(agent)
+        text = _clean_line(para)
+        if not draft or not text or text == _clean_line(draft):
+            continue
+        if _accept_paraphrase(draft, text):
+            swaps[agent] = (_clean_line(draft), text)
+    if not swaps:
+        return threads
+    for thread in threads:
+        for who_key, line_key in (
+            ("who", "line"),
+            ("reply_who", "reply"),
+            ("close_who", "close"),
+        ):
+            pair = swaps.get(thread.get(who_key) or "")
+            if pair and thread.get(line_key) == pair[0]:
+                thread[line_key] = pair[1]
+    return threads
+
+
 def _personality_from_clips(facts: dict[str, Any]) -> dict[str, str]:
     clips = facts.get("clips") or {}
     book = facts.get("book") or {}
@@ -761,31 +950,31 @@ def _personality_from_clips(facts: dict[str, Any]) -> dict[str, str]:
     out: dict[str, str] = {}
     if missed or suggested:
         tick = (missed or suggested)[0]
-        out["market_intelligence"] = f"지난주에 {tick} 건의했었는데, 기억나?"
-        out["quant_strategist"] = f"{tick} 존 내가 그어 뒀는데 안 들어갔어."
-        out["universe_manager"] = f"{tick}는 워치에 있어. 자리는 아직 비었고."
+        out["market_intelligence"] = _line("suggested", "market_intelligence", tick=tick)
+        out["quant_strategist"] = _line("suggested", "quant_strategist", tick=tick)
+        out["universe_manager"] = _line("suggested", "universe_manager", tick=tick)
     elif news:
-        out["market_intelligence"] = f"{news[0]} 기사 났는데, 우리랑은 조용하네."
+        out["market_intelligence"] = _line("news", "market_intelligence", tick=news[0])
     sells = list(clips.get("blocked_sells") or [])
     if blocked and (clips.get("devil_no") or why or clips.get("halt")):
         tick = blocked[0]
         if action in _CASHISH or why or clips.get("halt"):
-            out["cio"] = f"{tick}는 내가 승인했는데, 반대해서 결국 못 샀어."
+            out["cio"] = _line("blocked", "cio", tick=tick)
         else:
-            out["cio"] = f"{tick} 밀었는데 또 막혔어. 답답하네."
+            out["cio"] = _line("blocked_push", "cio", tick=tick)
         if clips.get("devil_no"):
-            out["devils_advocate"] = f"{tick}는 아니지. 보류가 맞아."
+            out["devils_advocate"] = _line("blocked", "devils_advocate", tick=tick)
         if clips.get("halt") or clips.get("veto"):
-            out["risk_manager"] = f"{tick}는 못 사. 한도가 먼저야."
+            out["risk_manager"] = _line("blocked", "risk_manager", tick=tick)
     elif sells:
         tick = sells[0]
-        out["cio"] = f"{tick} 팔고 싶었는데, 반대해서 못 팔았어."
+        out["cio"] = _line("sell", "cio", tick=tick)
         if clips.get("devil_no"):
-            out["devils_advocate"] = f"{tick} 지금 던지지 마. 타이밍이 아니야."
+            out["devils_advocate"] = _line("sell", "devils_advocate", tick=tick)
     elif dumped:
-        out["cio"] = f"{dumped[0]}는 정리하자고 내가 말했어."
+        out["cio"] = _line("dumped", "cio", tick=dumped[0])
     elif name and action in _CASHISH:
-        out["cio"] = f"{name} 사고 싶었는데, 오늘은 현금이 더 편해서 참았어."
+        out["cio"] = _line("suggested", "cio", tick=name)
     if why and "cio" not in out:
         out["cio"] = _clip(f"막힘: {why}", 52)
     return out
@@ -827,62 +1016,45 @@ def _review_pool_lines(facts: dict[str, Any]) -> dict[str, list[str]]:
     out: dict[str, list[str]] = {}
     suggested = list(clips.get("suggested") or [])
     blocked = list(clips.get("blocked") or week.get("blocked") or [])
+    wind = _regime_said((week.get("regimes") or [""])[0]) if week.get("regimes") else ""
     for tick in suggested[1:5]:
-        _append_line(out, "market_intelligence", f"아, {tick}도 지난주에 건의했었는데.")
-        _append_line(out, "quant_strategist", f"{tick} 존도 내가 찍어 뒀었지.")
-        _append_line(out, "universe_manager", f"{tick}? 그 이름은 워치에 올려 둔 거야.")
+        _append_line(out, "market_intelligence", _line("suggested", "market_intelligence", tick=tick))
+        _append_line(out, "quant_strategist", _line("suggested", "quant_strategist", tick=tick))
+        _append_line(out, "universe_manager", _line("suggested", "universe_manager", tick=tick))
     for tick in blocked[1:4]:
-        _append_line(out, "cio", f"{tick}도 밀었는데 결국 막혔어.")
-        _append_line(out, "devils_advocate", f"{tick}는 보류가 맞았지. 내가 말렸잖아.")
-    loss_cio = (
-        "이번 주 {t} {p}. 솔직히 아깝다.",
-        "{t}가 이번 주 발목을 잡았어. {p}.",
-        "{t} {p}. 그 자리는 오래 붙잡지 말았어야 해.",
-    )
-    loss_risk = (
-        "{t} 손절이 한도 지킨 거야. 욕하지 마.",
-        "{t}는 규칙대로 잘랐어. 아깝다고 하지 마.",
-        "{t} 손절은 내가 한도 지키려고 한 거야.",
-    )
-    for i, row in enumerate((week.get("losers") or [])[:3]):
+        _append_line(out, "cio", _line("blocked", "cio", tick=tick))
+        _append_line(out, "devils_advocate", _line("blocked", "devils_advocate", tick=tick))
+    for row in (week.get("losers") or [])[:3]:
         if not isinstance(row, dict):
             continue
         tick = str(row.get("s") or "")
         pnl = _pnl_tok(row.get("pnl"))
-        if not tick:
+        if not tick or not pnl:
             continue
-        _append_line(out, "cio", loss_cio[i].format(t=tick, p=pnl))
-        _append_line(out, "risk_manager", loss_risk[i].format(t=tick))
-    win_quant = (
-        "{t} 존이 먹혔지. 이번엔 차트가 착했어.",
-        "{t}는 내가 그어 둔 자리가 맞았어.",
-        "{t} 봉이 존 안에서 버텼어.",
-    )
-    win_cio = (
-        "{t} 이번 주 플러스였어. 이런 날은 조용히 넘기자.",
-        "{t}는 잘 나갔어. 더 욕심내진 말자.",
-        "{t} 덕에 이번 주가 덜 아프네.",
-    )
-    for i, row in enumerate((week.get("winners") or [])[:3]):
+        _append_line(out, "cio", _line("loss", "cio", tick=tick, pnl=pnl))
+        _append_line(out, "risk_manager", _line("loss", "risk_manager", tick=tick, pnl=pnl))
+    for row in (week.get("winners") or [])[:3]:
         if not isinstance(row, dict):
             continue
         tick = str(row.get("s") or "")
         if tick:
-            _append_line(out, "quant_strategist", win_quant[i].format(t=tick))
-            _append_line(out, "cio", win_cio[i].format(t=tick))
+            _append_line(out, "quant_strategist", _line("win", "quant_strategist", tick=tick))
+            _append_line(out, "cio", _line("win", "cio", tick=tick))
     sold = list(week.get("sold") or [])
     if sold:
-        _append_line(out, "cio", f"{sold[0]}는 정리하자고 내가 말했던 거야.")
+        _append_line(out, "cio", _line("dumped", "cio", tick=sold[0]))
     if week.get("n_closes"):
         pnl = _pnl_tok(week.get("pnl"))
         if pnl:
-            _append_line(out, "cio", f"한 주 손익이 {pnl}이야. 그 정도면 내가 아는 한 주야.")
-    regimes = list(week.get("regimes") or [])
-    if regimes:
-        _append_line(out, "macro_strategist", f"한 주 바람은 {_regime_said(regimes[0])} 쪽이었어.")
+            _append_line(out, "cio", _line("week", "cio", pnl=pnl))
+    if wind:
+        _append_line(out, "macro_strategist", _line("week", "macro_strategist", wind=wind))
     if book.get("camp"):
-        _append_line(out, "macro_strategist", "주말이야. 텐트 치고 한 주 바람이나 정리하자.")
-        _append_line(out, "universe_manager", "장은 쉬니까 워치 이름만 다시 보자.")
+        camp_wind = _regime_said((week.get("regimes") or ["중립"])[0])
+        _append_line(out, "macro_strategist", _line("week_camp", "macro_strategist", wind=camp_wind))
+        _append_line(
+            out, "universe_manager", _line("week_camp", "universe_manager", wind=camp_wind)
+        )
     return out
 
 
@@ -900,7 +1072,12 @@ def thought_pool_from_facts(facts: dict[str, Any] | None) -> dict[str, list[str]
     for agent, lines in _review_pool_lines(data).items():
         for line in lines:
             _append_line(pool, agent, line)
-    return {k: v[:6] for k, v in pool.items() if v}
+    for agent, line in wisdom_lines(data).items():
+        bucket = pool.setdefault(agent, [])
+        if line in bucket:
+            bucket.remove(line)
+        bucket.insert(1 if bucket else 0, line)
+    return {k: v[:8] for k, v in pool.items() if v}
 
 
 def _thread(
@@ -932,8 +1109,11 @@ def dialogue_threads(
     facts: dict[str, Any] | None,
     thoughts: dict[str, str] | None = None,
 ) -> list[dict[str, str]]:
-    """Same-topic 2–3 turn reviews. Tickers only from the book."""
-    del thoughts  # threads are built from clips, not mixed pool lines
+    """Same-topic 2–3 turn reviews. Tickers only from the book.
+
+    Wording is chosen from a small table so two tickers do not share a sentence.
+    A paraphrase replaces a turn only when it keeps that draft's tickers and figures.
+    """
     data = facts or {}
     clips = data.get("clips") or {}
     week = clips.get("week") if isinstance(clips.get("week"), dict) else {}
@@ -958,21 +1138,17 @@ def dialogue_threads(
     for tick in blocked:
         if not _claim(tick):
             continue
-        closer_who, closer = (
-            ("devils_advocate", f"{tick}는 아니지. 보류가 맞아.")
-            if devil_no or clips.get("why")
-            else ("risk_manager", f"{tick}는 못 사. 한도가 먼저야.")
-        )
+        closer_who = "devils_advocate" if devil_no or clips.get("why") else "risk_manager"
         threads.append(
             _thread(
                 topic="blocked",
                 tick=tick,
                 who="market_intelligence",
-                line=f"야, 지난주에 {tick} 건의했었는데 기억나?",
+                line=_line("blocked", "market_intelligence", tick=tick),
                 reply_who="cio",
-                reply=f"{tick}는 내가 승인했는데, 반대해서 결국 못 샀어.",
+                reply=_line("blocked", "cio", tick=tick),
                 close_who=closer_who,
-                close=closer,
+                close=_line("blocked", closer_who, tick=tick),
             )
         )
     for row in (week.get("losers") or [])[:2]:
@@ -987,11 +1163,11 @@ def dialogue_threads(
                 topic="loss",
                 tick=tick,
                 who="cio",
-                line=f"이번 주 {tick} {pnl}. 솔직히 아깝다.",
+                line=_line("loss", "cio", tick=tick, pnl=pnl),
                 reply_who="risk_manager",
-                reply=f"{tick} 손절이 한도 지킨 거야. 욕하지 마.",
+                reply=_line("loss", "risk_manager", tick=tick, pnl=pnl),
                 close_who="quant_strategist",
-                close=f"{tick} 존이 짧았어. 내가 타이트하게 잡았지.",
+                close=_line("loss", "quant_strategist", tick=tick, pnl=pnl),
             )
         )
     for row in (week.get("winners") or [])[:1]:
@@ -1005,35 +1181,33 @@ def dialogue_threads(
                 topic="win",
                 tick=tick,
                 who="quant_strategist",
-                line=f"{tick} 존이 먹혔지. 이번엔 차트가 착했어.",
+                line=_line("win", "quant_strategist", tick=tick),
                 reply_who="cio",
-                reply=f"{tick} 이번 주 플러스였어. 이런 날은 조용히 넘기자.",
+                reply=_line("win", "cio", tick=tick),
                 close_who="universe_manager",
-                close=f"{tick}는 워치에 남겨 두자. 이름 빼면 또 찾게 돼.",
+                close=_line("win", "universe_manager", tick=tick),
             )
         )
     if book.get("camp") or week.get("n_closes"):
         pnl = _pnl_tok(week.get("pnl"))
-        reply = (
-            f"한 주 손익이 {pnl}이야. 그 정도면 내가 아는 한 주야."
-            if pnl
-            else "한 주 정리나 해보자. 나는 결론만 들을게."
-        )
         wind = _regime_said((week.get("regimes") or ["중립"])[0])
+        camp = bool(book.get("camp"))
         threads.append(
             _thread(
                 topic="week",
                 tick="",
                 who="macro_strategist",
-                line="주말이야. 텐트 치고 한 주 바람이나 정리하자."
-                if book.get("camp")
-                else f"한 주 바람은 {wind} 쪽이었어. 창밖이 그랬어.",
+                line=_line("week_camp", "macro_strategist", wind=wind)
+                if camp
+                else _line("week", "macro_strategist", wind=wind),
                 reply_who="cio",
-                reply=reply,
+                reply=_line("week", "cio", pnl=pnl)
+                if pnl
+                else _line("week_plain", "cio", wind=wind),
                 close_who="universe_manager",
-                close="장은 쉬니까 워치 이름만 다시 보자."
-                if book.get("camp")
-                else "명단만 다시 맞춰 보자. 자리는 그다음이야.",
+                close=_line("week_camp", "universe_manager", wind=wind)
+                if camp
+                else _line("week", "universe_manager", wind=wind),
             )
         )
     for tick in missed:
@@ -1046,14 +1220,48 @@ def dialogue_threads(
                 topic="suggested",
                 tick=tick,
                 who="market_intelligence",
-                line=f"지난주에 {tick}도 건의했었는데, 뉴스만 보고 끝났어.",
+                line=_line("suggested", "market_intelligence", tick=tick),
                 reply_who="cio",
-                reply=f"{tick} 사고 싶었는데, 오늘은 현금이 더 편해서 참았어.",
+                reply=_line("suggested", "cio", tick=tick),
                 close_who="quant_strategist",
-                close=f"{tick} 존 내가 그어 뒀는데 안 들어갔어.",
+                close=_line("suggested", "quant_strategist", tick=tick),
             )
         )
-    return [t for t in threads if t.get("line") and t.get("reply")][:6]
+    built = [t for t in threads if t.get("line") and t.get("reply")]
+    built = _with_lesson(built, data)
+    return _stamp_paraphrases(built, data, thoughts)
+
+
+def _drop_for_lesson(threads: list[dict[str, str]]) -> list[dict[str, str]]:
+    """Free one slot. Week review stays until ticker topics are gone."""
+    for topic in ("suggested", "blocked", "loss", "win"):
+        for i in range(len(threads) - 1, -1, -1):
+            if threads[i].get("topic") == topic:
+                return threads[:i] + threads[i + 1 :]
+    return threads[:5]
+
+
+def _with_lesson(threads: list[dict[str, str]], facts: dict[str, Any]) -> list[dict[str, str]]:
+    fields = lesson_fields(facts)
+    if not fields:
+        return threads[:6]
+    row = _thread(
+        topic=fields["topic"],
+        tick=fields.get("tick") or "",
+        who=fields["who"],
+        line=fields["line"],
+        reply_who=fields["reply_who"],
+        reply=fields["reply"],
+        close_who=fields.get("close_who"),
+        close=fields.get("close"),
+    )
+    if not row.get("line") or not row.get("reply"):
+        return threads[:6]
+    built = list(threads)
+    while len(built) >= 6:
+        built = _drop_for_lesson(built)
+    built.append(row)
+    return built[:6]
 
 
 def dialogue_beats(
@@ -1087,10 +1295,6 @@ def dialogue_beats(
     return beats[:8]
 
 
-def _has_ticker(line: str) -> bool:
-    return bool(_TICKER.search(line or ""))
-
-
 def _payload(
     thoughts: dict[str, str],
     source: str,
@@ -1105,11 +1309,11 @@ def _payload(
         bucket = list(pool.get(agent) or [])
         if line and line not in bucket:
             bucket.insert(0, line)
-        pool[agent] = bucket[:6]
+        pool[agent] = bucket[:8]
     pool = {k: v for k, v in pool.items() if v}
     first = {k: v[0] for k, v in pool.items()} if pool else cleaned
     lines = list(first.values()) or list(FALLBACK_LINES[:8])
-    threads = dialogue_threads(_desk, first) if _desk else []
+    threads = dialogue_threads(_desk, cleaned) if _desk else []
     return {
         "enabled": enabled,
         "source": source,
@@ -1118,7 +1322,7 @@ def _payload(
         "pool": pool,
         "lines": lines,
         "threads": threads,
-        "beats": dialogue_beats(_desk, first) if _desk else [],
+        "beats": dialogue_beats(_desk, cleaned) if _desk else [],
     }
 
 
@@ -1133,7 +1337,7 @@ def _merged_thoughts(llm: dict[str, str] | None = None) -> dict[str, str]:
             prev = base.get(agent)
             if not _is_spoken(line):
                 continue
-            if prev and _has_ticker(prev) and not _has_ticker(line):
+            if prev and not _accept_paraphrase(prev, line):
                 continue
             base[agent] = line
     return base
@@ -1213,6 +1417,18 @@ def _gossip_model(settings: Settings) -> str:
     return fast or settings.llm_model
 
 
+def _gossip_user_content(facts: dict[str, Any]) -> str:
+    drafts = role_thoughts_from_facts(facts)
+    rows = [f"{name}: {drafts[name]}" for name in AGENT_ORDER if drafts.get(name)]
+    body = (
+        "Keys: cio, risk_manager, devils_advocate, universe_manager, "
+        "market_intelligence, macro_strategist, quant_strategist.\n" + _desk_prompt(facts)
+    )
+    if rows:
+        body += "\n초안(종목·손익·결론 유지, 말투만):\n" + "\n".join(rows)
+    return body + '\nJSON: {"thoughts":{"cio":"...","devils_advocate":"..."}}'
+
+
 def _desk_prompt(facts: dict[str, Any]) -> str:
     book = facts.get("book") or {}
     agents = facts.get("agents") or {}
@@ -1266,7 +1482,8 @@ async def _complete_local_gossip(settings: Settings, facts: dict[str, Any]) -> s
         "universe_manager는 명단 정리하는 사람, market_intelligence는 뉴스 수다, "
         "macro_strategist는 날씨처럼 큰 그림, quant_strategist는 차트 덕후. "
         "한국어 반말. 영어 코드, 확신 숫자, 필드 나열 금지. "
-        "주어진 종목·손익만 말하고 새 주문은 내지 마. JSON만."
+        "주어진 종목·손익만 말하고 새 주문은 내지 마. "
+        "초안이 있으면 그 종목·손익·결론은 유지하고 말투만 바꿔라. JSON만."
         if review
         else (
             "사무실 잡담. 각자 직무가 묻어나는 한 줄. "
@@ -1274,7 +1491,8 @@ async def _complete_local_gossip(settings: Settings, facts: dict[str, Any]) -> s
             "universe_manager는 명단 정리, market_intelligence는 뉴스 수다, "
             "macro_strategist는 큰 그림, quant_strategist는 차트. "
             "한국어 반말. STAY_CASH, Regime, Verdict, confidence 같은 코드 금지. "
-            "없는 종목·숫자는 만들지 마. JSON만."
+            "없는 종목·숫자는 만들지 마. "
+            "초안이 있으면 그 종목·손익·결론은 유지하고 말투만 바꿔라. JSON만."
         )
     )
     payload: dict[str, Any] = {
@@ -1283,15 +1501,7 @@ async def _complete_local_gossip(settings: Settings, facts: dict[str, Any]) -> s
         "max_tokens": max_tokens,
         "messages": [
             {"role": "system", "content": system},
-            {
-                "role": "user",
-                "content": (
-                    "Keys: cio, risk_manager, devils_advocate, universe_manager, "
-                    "market_intelligence, macro_strategist, quant_strategist.\n"
-                    + _desk_prompt(facts)
-                    + '\nJSON: {"thoughts":{"cio":"...","devils_advocate":"..."}}'
-                ),
-            },
+            {"role": "user", "content": _gossip_user_content(facts)},
         ],
         "num_ctx": 1024 if not review else 1536,
         "options": {"num_ctx": 1024 if not review else 1536, "num_predict": 220 if review else 160},

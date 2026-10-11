@@ -151,12 +151,14 @@ def test_dashboard_routes_exist() -> None:
             assert b"function startOfficeLoop" in dash.content
             assert b"function officeBusy" in dash.content
             assert b"function officeSeparate" in dash.content
+            assert b"function officeHalt" in dash.content
             assert b"function officeIsCamp" in dash.content
             assert b"weekend camp" in dash.content
             assert "야영 게시판".encode() in dash.content
             assert b"After-hours / inactive still wander" in dash.content
             assert b"function officeWorkTarget" in dash.content
             assert b"function refreshOfficeGossip" in dash.content
+            assert b"function officeTakeBeat" in dash.content
             assert b"bubble-down" in dash.content
             assert b"word-break: keep-all" in dash.content
             assert b"width: max-content" in dash.content
