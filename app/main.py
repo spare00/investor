@@ -27,6 +27,7 @@ from app.api.portfolio import router as portfolio_router
 from app.api.trading import router as trading_router
 from app.api.universe import router as universe_router
 from app.api.workflow import router as workflow_router
+from app.brokers.gateway import probe_ibkr_gateway
 from app.core.config import get_settings
 from app.core.database import get_session_factory
 from app.core.logging import get_logger, setup_logging
@@ -147,6 +148,7 @@ async def dashboard_page() -> FileResponse:
 @app.get("/health")
 async def health() -> dict[str, Any]:
     settings = get_settings()
+    gateway = await probe_ibkr_gateway(settings, use_cache=True)
     return {
         "status": "ok",
         "version": "0.12.0",
@@ -154,6 +156,7 @@ async def health() -> dict[str, Any]:
         "trading_mode": require_execution_allowed(settings).value,
         "live_trading_allowed": settings.is_live_trading_allowed(),
         "ibkr_configured": bool(settings.ibkr_host and settings.ibkr_port),
+        "ibkr_gateway": gateway,
         "enable_scheduler": settings.enable_scheduler,
         "enable_broker_orders": settings.enable_broker_orders,
         "enable_broker_connection": settings.enable_broker_connection,

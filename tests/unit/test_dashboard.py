@@ -139,7 +139,10 @@ def test_dashboard_routes_exist() -> None:
     fastapi_app.dependency_overrides[get_db_session] = _override_db
     try:
         with TestClient(fastapi_app) as client:
-            assert client.get("/health").json()["phase"] == 7
+            health = client.get("/health").json()
+            assert health["phase"] == 7
+            assert health["ibkr_gateway"]["required"] is False
+            assert health["ibkr_gateway"]["severity"] == "ok"
             dash = client.get("/dashboard")
             assert dash.status_code == 200
             assert b"Investor Ops" in dash.content
@@ -189,6 +192,10 @@ def test_dashboard_routes_exist() -> None:
             assert b"renderCommitteeWatch" in dash.content
             assert b"overviewOpsStrip" in dash.content
             assert b"renderOverviewOpsStrip" in dash.content
+            assert b'id="gatewayBanner"' in dash.content
+            assert b"function renderGatewayBanner" in dash.content
+            assert b"function scrollRowWithin" in dash.content
+            assert b"scrollIntoView(" not in dash.content
             assert b"agentPerfNote" in dash.content
             assert b"Universe roster" in dash.content
             assert b"Universe by Horizon" in dash.content

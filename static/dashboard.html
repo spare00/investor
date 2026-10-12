@@ -42,6 +42,19 @@
       color: var(--warn);
       display: none;
     }
+    .gateway-banner {
+      position: sticky;
+      top: 0;
+      z-index: 30;
+      background: color-mix(in srgb, var(--bad) 28%, #1a1012);
+      border-bottom: 1px solid color-mix(in srgb, var(--bad) 65%, var(--line));
+      padding: 0.7rem 2rem;
+      font-size: 0.95rem;
+      font-weight: 600;
+      color: #ffd0d3;
+      letter-spacing: 0.01em;
+    }
+    .gateway-banner[hidden] { display: none; }
     header {
       display: flex;
       justify-content: space-between;
@@ -1086,10 +1099,12 @@
       header { flex-direction: column; align-items: flex-start; }
       .tabs { padding: 0.75rem 1rem 0; }
       .usage-strip { padding: 0.55rem 1rem; }
+      .gateway-banner, .dev-banner { padding-left: 1rem; padding-right: 1rem; }
     }
   </style>
 </head>
 <body>
+  <div id="gatewayBanner" class="gateway-banner" role="alert" hidden></div>
   <div id="devBanner" class="dev-banner mono">DEV ONLY — no authentication · read-only dashboard · live trading disabled</div>
   <header>
     <div>
@@ -1624,6 +1639,10 @@
     function showTab(name) {
       document.querySelectorAll(".tab").forEach(t => t.classList.toggle("active", t.dataset.tab === name));
       document.querySelectorAll(".tab-panel").forEach(p => p.classList.toggle("active", p.id === `panel-${name}`));
+      if (name === "overview") {
+        const jobsEl = document.getElementById("sessionJobs");
+        scrollRowWithin(jobsEl, jobsEl && jobsEl.querySelector("tr.row-current"));
+      }
       if (name === "briefing") {
         refreshBriefing().catch(() => {});
       }
@@ -1646,11 +1665,47 @@
       showTab(btn.dataset.tab);
     });
 
+    function renderGatewayBanner(health) {
+      const el = document.getElementById("gatewayBanner");
+      if (!el) return;
+      const gw = health && health.ibkr_gateway;
+      const down = !!(gw && gw.required && gw.reachable === false);
+      if (!down) {
+        el.hidden = true;
+        return;
+      }
+      const where = gw.host && gw.port != null ? `${gw.host}:${gw.port}` : "the configured host";
+      const why = gw.message ? ` (${gw.message})` : "";
+      const text =
+        `CRITICAL — IBKR Gateway is down at ${where}${why}. ` +
+        "Quotes and trading are unavailable until Gateway is running and logged in.";
+      if (el.hidden || el.textContent !== text) {
+        el.textContent = text;
+        el.hidden = false;
+      }
+    }
+
+    function ibkrHealthCard(health) {
+      const gw = health && health.ibkr_gateway;
+      if (gw && gw.required) {
+        if (gw.reachable) {
+          return kpiCard("IBKR", "up", { tone: "good", sub: `${gw.host}:${gw.port}` });
+        }
+        return kpiCard("IBKR", "down", { tone: "bad", sub: gw.message || "gateway unreachable" });
+      }
+      return kpiCard(
+        "IBKR",
+        health.ibkr_configured ? "configured" : "missing",
+        { tone: health.ibkr_configured ? "good" : "warn" },
+      );
+    }
+
     async function loadHealthBanner() {
       try {
         const h = await fetchJson("/health");
         const dev = h.env === "development" || h.env === "test" || !h.live_trading_allowed;
         document.getElementById("devBanner").style.display = dev ? "block" : "none";
+        renderGatewayBanner(h);
       } catch (_) {}
     }
 
@@ -2914,6 +2969,7 @@
         const [status, market] = await Promise.all([
           fetchJson("/status"),
           fetchJson("/market/status"),
+          loadHealthBanner(),
         ]);
         renderLlmUsage(status.llm_budget);
         renderUsSession({
@@ -3621,6 +3677,20 @@
       return lastDone != null ? lastDone : 0;
     }
 
+    function scrollRowWithin(container, row) {
+      // Keep the page put. scrollIntoView also scrolls every ancestor, so the
+      // current job used to yank Overview and hide the session header.
+      if (!container || !row) return;
+      const box = container.getBoundingClientRect();
+      if (box.height <= 0) return;
+      const rect = row.getBoundingClientRect();
+      if (rect.top < box.top) {
+        container.scrollTop -= box.top - rect.top;
+      } else if (rect.bottom > box.bottom) {
+        container.scrollTop += rect.bottom - box.bottom;
+      }
+    }
+
     function renderSessionJobs(jobs, activeVenue) {
       const el = document.getElementById("sessionJobs");
       if (!el) return;
@@ -3659,10 +3729,7 @@
       el.innerHTML =
         `<div class="muted" style="margin-bottom:0.35rem">${esc(venue)} session ${esc(sessionDate)} · ${done}/${rows.length} done · scroll for full plan</div>` +
         dataTable(["#", "Job", clockHdr, "Status", "Took", "Interval"], body, 6);
-      const currentRow = el.querySelector("tr.row-current");
-      if (currentRow) {
-        currentRow.scrollIntoView({ block: "nearest", behavior: "smooth" });
-      }
+      scrollRowWithin(el, el.querySelector("tr.row-current"));
     }
 
     async function refreshOverview() {
@@ -4497,7 +4564,7 @@
         </div>
         ${kpiGrid([
           kpiCard("Mode", health.intraday_operation_mode || health.trading_mode || "—"),
-          kpiCard("IBKR", health.ibkr_configured ? "configured" : "missing", { tone: health.ibkr_configured ? "good" : "warn" }),
+          ibkrHealthCard(health),
           kpiCard("Scheduler", health.enable_scheduler ? "on" : "off", { tone: health.enable_scheduler ? "good" : "" }),
           kpiCard("Broker", health.broker_provider || "—"),
           kpiCard("External data", health.enable_external_data ? "on" : "off"),
