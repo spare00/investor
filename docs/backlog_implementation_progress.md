@@ -3,7 +3,7 @@
 원본: `docs/improvement_backlog_2026-10-15.md` (로컬 분석 문서로 gitignore 대상). 이 파일은 코드와 함께 보존하는 진행 기록이다.
 
 
-현재 구현 기준: `989af5f` 및 아래 P1-10 계약 보완 (2026-10-16 Brisbane). 구현과 배포·실데이터·전진 검증을 구분한다. 마지막 전체 unit 회귀는 소켓 제외 978 통과/2 skip이다. 계산 버전은 1.5.0이다.
+현재 구현 기준: `44a535b` (2026-10-16 Brisbane). 구현과 배포·실데이터·전진 검증을 구분한다. 마지막 전체 unit 회귀는 소켓 제외 1,036 통과/2 skip이다. 계산 버전은 1.5.0이다. 아래 표의 격리 worktree 산출물은 메인 통합·전체 회귀 전까지 구현 근거로 간주하지 않는다.
 
 | ID | 현재 상태 | 구현 근거 / 남은 완료 조건 |
 |---|---|---|
@@ -23,8 +23,8 @@
 | 14 | 부분 | `8ff33b6` 빈 LLM 응답 차단, cloud fail-closed/local 규칙 경계·0.50 휴리스틱 재현. 운영 fake 선택 경로 점검 남음. |
 | 15 | 부분 | 읽기 전용 `/performance/cash-sleeve-targets`가 현금/슬리브 목표 편차·미달 금액·관측 기간·원인·예외·알림 후보를 반환. UI·실제 운영 자료 검증 및 alert delivery는 남음. |
 | 16 | 부분 | `533b4a5` fresh AUD inventory의 시간가중 gross/cash·관측 최대·자료 coverage API. 신규 위험·체결 금액·UI 남음. |
-| 17 | 조사·검증 대기 | AU 주문 단위 테스트는 존재하나 실제 배포·계약/권한·broker 거절·보호 상태 확인 남음. |
-| 18 | 조사·검증 대기 | 기존 reconciliation 경로를 실제 잔고/보호주문/외화 차입 증거와 대조하는 관측·보고 남음. |
+| 17 | 격리 구현·통합 대기 | Claude worktree에 읽기 전용 AU 주문 경로 진단·문서·테스트가 있으며 전용 27개/Ruff 통과. 메인 통합·전체 회귀 및 실제 배포/계약·권한·broker 거절·보호 상태 증거 확인이 남음. |
+| 18 | 격리 구현·결함 수정 대기 | Claude worktree에 읽기 전용 reconciliation monitor가 있으나 상태 전이 회귀 1건 실패(29 pass/1 fail)로 메인 미통합. 결함 수정·전용/전체 회귀 뒤 실제 잔고·보호주문·외화 차입 증거 대조가 남음. |
 | 19 | 구현·자료 대기 | 발표/수정 시점이 보존된 금리·물가·고용·신용 과거 경로 필요. 현재 macro collector는 stub뿐임. |
 | 20 | 구현 대기 | 금리 정책 국면과 위험 국면의 별도 상태·금리 변경 원인/예상 대비 변화 필요. |
 | 21 | 구현·검증 대기 | 이전 상태·새 증거·전환/유지/불확실성 및 시점별 상태 기억 필요. |
@@ -196,3 +196,10 @@
 - `/performance/sleeve-supply`는 현재 roster, 기간 내 persisted market snapshot, entry-funnel event만 SELECT해 scalp/day/short/medium 각각을 후보 부재·data 결손·분류 오류·재현 가능한 조건 미충족·replayable supply 통과로 구분한다. source별 상한과 truncation을 공개하며, LLM/market-regime/CIO 등 재현 불가 이후 gate는 통과로 추정하지 않는다.
 - `/performance/cash-sleeve-targets`는 reconciled AUD inventory와 entry 시점에 고정된 horizon만 사용해 20% cash target/10% floor와 각 sleeve의 20% target·5pp band 대비 금액·비중·미투자액·covered duration을 계산한다. stale/불완전 inventory와 미귀속 포지션은 0으로 만들지 않는다. alert는 read-only candidate이며 발신하지 않는다.
 - 두 구현 모두 주문·target·sizing·selection·alert state를 바꾸지 않는다. Claude Code의 격리 worktree 산출물을 충돌 검토해 통합했고, 전용 테스트 58개와 Ruff를 통과했다. 현재 watchlist의 과거 상태, 실제 운영 자료, UI·alert delivery 및 LLM 이후 전체 history replay는 남아 있다.
+
+## 후속 23 — 위임 경로 복구 및 17·18 격리 산출물 상태
+
+- Claude Code bridge는 CLI 2.x의 가변 `--tools`/`--allowed-tools` 옵션 때문에 prompt가 도구명으로 소비되던 결함, command pattern을 `--tools`에 전달해 Bash가 제한되던 결함, 새 worktree에 `.venv`가 없어 테스트를 실행하지 못하던 결함을 수정했다. prompt 구분자 `--`, 실제 Bash tool name과 별도 allowlist, gitignore 되는 `.venv/bin` 링크, source checkout의 절대 venv test command 정규화를 추가했다.
+- bridge 회귀 5개와 실제 Claude read-only/Bash/pytest smoke test를 통과했다. 위임 자체의 OAuth DNS 오류는 일시적인 외부 연결 문제였으며, 이후 실제 구현 위임이 정상 실행됐다.
+- 17의 격리 worktree(`/Users/brkim/git/.claude-bridge-7b3aecbabb14`)는 AU contract·exchange·currency·quote/권한·최종 주문형·broker 결과와 보호주문 증거를 읽기 전용으로 분리하는 산출물을 만들었다. 전용 27개와 Ruff는 통과했지만 아직 메인에 통합하지 않았다.
+- 18의 격리 worktree(`/Users/brkim/git/.claude-bridge-ddd376fa2e2a`)는 persisted broker holding/app position/protective order/foreign borrow 대조 산출물을 만들었다. Ruff는 통과했으나 immutable diagnostic이 `MISMATCH`에서 `RECONCILED`로 바뀔 때 새 행을 남기지 않는 회귀가 1건 확인됐다(29 pass, 1 fail). 따라서 수정·재검증 전에는 통합하거나 완료로 기록하지 않는다.
