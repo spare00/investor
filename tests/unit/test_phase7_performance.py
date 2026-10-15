@@ -199,10 +199,17 @@ def test_decision_horizon_summary() -> None:
     )
 
     assert universe_horizon_for_plan({"symbol": "MSFT", "time_horizon": "position"}) == "medium"
+    # Today's watchlist is no longer a fallback: it would relabel the book an
+    # old decision is scored in every time the universe is re-ranked.
     assert (
-        universe_horizon_for_plan({"symbol": "QQQ"}, watchlist_horizon={"QQQ": "scalp"}) == "scalp"
+        universe_horizon_for_plan({"symbol": "QQQ"}, watchlist_horizon={"QQQ": "scalp"})
+        == "unknown"
     )
     assert universe_horizon_for_plan({"universe_horizon": "day"}) == "day"
+    assert (
+        universe_horizon_for_plan({"symbol": "QQQ", "entry_provenance": {"horizon": "scalp"}})
+        == "scalp"
+    )
 
     buy = evaluate_decision(decision_price=100.0, action="BUY", horizon_price=110.0)
     miss = evaluate_decision(decision_price=100.0, action="BUY", horizon_price=90.0)

@@ -99,6 +99,7 @@ class ExecutionService:
         block_new_entries: bool = False,
         market_session_clear: bool = True,
     ) -> list[OrderIntent]:
+        from app.performance.entry_provenance import PROVENANCE_KEY, build_entry_provenance
         from app.universe.horizons import (
             closing_policy_for_horizon,
             overnight_allowed_for_horizon,
@@ -134,6 +135,26 @@ class ExecutionService:
                     max_hold = policy_for(hz).max_holding_minutes
                 except ValueError:
                     max_hold = None
+            attribution = dict(v.attribution or {})
+            # Frozen here and nowhere else: what the code, config, horizon and
+            # decision trace were when this entry was decided. Later syncs copy
+            # it; nothing recomputes it.
+            provenance = build_entry_provenance(
+                settings=self.settings,
+                horizon=hz,
+                attribution=attribution,
+                trace=getattr(decision, "trace", None),
+                decision_id=v.decision_id,
+                decision_timestamp=getattr(decision, "timestamp", None),
+                entry_plan=next(
+                    (
+                        plan.model_dump(mode="json")
+                        for plan in decision.symbol_actions
+                        if plan.symbol.upper() == v.symbol.upper()
+                    ),
+                    None,
+                ),
+            )
             intent = OrderIntent(
                 id=uuid4(),
                 decision_id=UUID(v.decision_id) if _is_uuid(v.decision_id) else None,
@@ -165,7 +186,8 @@ class ExecutionService:
                     "horizon": hz,
                     "venue": v.venue,
                     "con_id": v.con_id,
-                    **(dict(v.attribution or {})),
+                    **attribution,
+                    PROVENANCE_KEY: provenance,
                 },
             )
             self.session.add(intent)
@@ -377,6 +399,13 @@ class ExecutionService:
                 meta["revalidation_warning"] = "approval_aged"
                 intent.metadata_json = meta
 
+        # The intent's frozen record travels with the order unchanged. An
+        # intent created before provenance existed carries none, and the order
+        # gets none — today's SHA and config are not that entry's evidence.
+        from app.performance.entry_provenance import freeze_into, read_provenance
+
+        provenance = read_provenance(intent)
+
         # Check broker for same client order id (timeout recovery)
         if hasattr(self.broker, "get_order_by_client_id"):
             remote = await self.broker.get_order_by_client_id(client_order_id)
@@ -394,7 +423,9 @@ class ExecutionService:
                     status=remote.status.value,
                     decision_id=intent.decision_id,
                     submitted_at=remote.submitted_at,
-                    raw_payload={"recovered": True, "intent_id": str(intent.id)},
+                    raw_payload=freeze_into(
+                        {"recovered": True, "intent_id": str(intent.id)}, provenance
+                    ),
                 )
                 self.session.add(order)
                 intent.status = IntentStatus.SUBMITTED.value
@@ -429,12 +460,15 @@ class ExecutionService:
             status=InternalOrderState.SUBMITTING.value,
             decision_id=intent.decision_id,
             submitted_at=datetime.now(UTC),
-            raw_payload={
-                "intent_id": str(intent.id),
-                "state": InternalOrderState.SUBMITTING.value,
-                "venue": venue,
-                "con_id": con_id,
-            },
+            raw_payload=freeze_into(
+                {
+                    "intent_id": str(intent.id),
+                    "state": InternalOrderState.SUBMITTING.value,
+                    "venue": venue,
+                    "con_id": con_id,
+                },
+                provenance,
+            ),
         )
         self.session.add(order_row)
         await self.session.flush()
@@ -455,13 +489,16 @@ class ExecutionService:
             )
             order_row.broker_order_id = result.broker_order_id
             order_row.status = result.status.value
-            order_row.raw_payload = {
-                "intent_id": str(intent.id),
-                "broker": result.raw,
-                "state": InternalOrderState.SUBMITTED.value,
-                "venue": venue,
-                "con_id": con_id,
-            }
+            order_row.raw_payload = freeze_into(
+                {
+                    "intent_id": str(intent.id),
+                    "broker": result.raw,
+                    "state": InternalOrderState.SUBMITTED.value,
+                    "venue": venue,
+                    "con_id": con_id,
+                },
+                provenance,
+            )
             intent.status = IntentStatus.SUBMITTED.value
             # Preserve horizon-aware exit policy from intent creation; refresh stop.
             prior = dict(intent.exit_policy or {})
@@ -485,17 +522,22 @@ class ExecutionService:
         except TimeoutError:
             order_row.status = InternalOrderState.UNKNOWN.value
             intent.status = IntentStatus.FAILED.value
-            order_row.raw_payload = {
-                "intent_id": str(intent.id),
-                "state": InternalOrderState.RECONCILIATION_REQUIRED.value,
-                "error": "timeout",
-            }
+            order_row.raw_payload = freeze_into(
+                {
+                    "intent_id": str(intent.id),
+                    "state": InternalOrderState.RECONCILIATION_REQUIRED.value,
+                    "error": "timeout",
+                },
+                provenance,
+            )
             await self.session.flush()
             raise
         except Exception as exc:  # noqa: BLE001
             order_row.status = InternalOrderState.FAILED.value
             intent.status = IntentStatus.FAILED.value
-            order_row.raw_payload = {"intent_id": str(intent.id), "error": str(exc)[:300]}
+            order_row.raw_payload = freeze_into(
+                {"intent_id": str(intent.id), "error": str(exc)[:300]}, provenance
+            )
             await self.session.flush()
             raise
 

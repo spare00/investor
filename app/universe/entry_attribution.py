@@ -332,8 +332,77 @@ def stamp_lifecycle_exit_reason(
     return classified
 
 
+async def _linked_entry_intents(session: Any, lc: Any, *, decision_id: Any) -> list[Any]:
+    """Entry intents that could plausibly have opened this row.
+
+    Matching on symbol alone picked whichever intent was newest, which for a
+    symbol traded more than once meant a later, unrelated entry supplying the
+    tags and the frozen record for an older position. Two bounds fix that: the
+    intent must pre-date the open, and when the row already names a decision
+    the intent must belong to that decision.
+    """
+    symbol = str(getattr(lc, "symbol", "") or "").upper()
+    if not symbol:
+        return []
+    opened = getattr(lc, "opened_at", None)
+    if opened is None and decision_id is None:
+        # No decision link and no open time: nothing here bounds the search to
+        # this trade, so there is no honest answer to give.
+        return []
+
+    from app.brokers.models import IntentType
+    from app.models import OrderIntent
+
+    query = (
+        select(OrderIntent)
+        .where(OrderIntent.symbol == symbol)
+        .where(OrderIntent.intent_type.in_([IntentType.OPEN_LONG.value, IntentType.ADD_LONG.value]))
+    )
+    if decision_id is not None:
+        query = query.where(OrderIntent.decision_id == decision_id)
+    if opened is not None:
+        query = query.where(OrderIntent.created_at <= _as_utc(opened))
+    venue = getattr(lc, "venue", None)
+    if venue:
+        query = query.where(OrderIntent.metadata_json["venue"].as_string() == str(venue).upper())
+    rows = list(
+        (await session.execute(query.order_by(OrderIntent.created_at.desc()).limit(20)))
+        .scalars()
+        .all()
+    )
+    if opened is None:
+        return rows
+
+    # Recheck normalized UTC timestamps after the SQL bound as well.
+    cutoff = _as_utc(opened)
+    bounded = []
+    for row in rows:
+        created = _as_utc(getattr(row, "created_at", None))
+        if created is None or created > cutoff:
+            continue
+        bounded.append(row)
+    return bounded
+
+
+def _as_utc(value: Any) -> datetime | None:
+    if not isinstance(value, datetime):
+        return None
+    return value.astimezone(UTC) if value.tzinfo is not None else value.replace(tzinfo=UTC)
+
+
 async def copy_entry_attribution_to_lifecycle(session: Any, lc: Any) -> None:
-    """Pull CIO/intent tags onto a broker-synced lifecycle. Idempotent."""
+    """Pull CIO/intent tags and the frozen entry record onto a lifecycle.
+
+    Idempotent, and the provenance copy is write-once: a record already on the
+    row describes the entry, so a later sync must not restate it.
+    """
+    from app.performance.entry_provenance import (
+        PROVENANCE_KEY,
+        PROVENANCE_MISSING_KEY,
+        freeze_into,
+        read_provenance,
+    )
+
     meta = dict(getattr(lc, "metadata_json", None) or {})
     qty = abs(float(getattr(lc, "quantity", 0) or 0))
     if qty > 0 and not meta.get("opened_quantity"):
@@ -341,15 +410,19 @@ async def copy_entry_attribution_to_lifecycle(session: Any, lc: Any) -> None:
 
     # `any` here left a row stamped with only entry_source permanently missing
     # its timing and trend — the two fields the expectancy report groups by.
-    if all(meta.get(k) for k in _ATTR_KEYS) or meta.get(ATTR_MISSING_KEY):
+    have_attr = bool(all(meta.get(k) for k in _ATTR_KEYS) or meta.get(ATTR_MISSING_KEY))
+    have_prov = bool(meta.get(PROVENANCE_KEY)) or bool(meta.get(PROVENANCE_MISSING_KEY))
+    if have_attr and have_prov:
         lc.metadata_json = meta
         return
 
     attr: dict[str, Any] = {}
+    provenance: dict[str, Any] | None = None
     decision_id = getattr(lc, "decision_id", None)
+    reliable_decision_link = decision_id is not None and not meta.get("decision_link_inferred")
     symbol = str(getattr(lc, "symbol", "") or "").upper()
 
-    if decision_id is not None:
+    if decision_id is not None and not have_attr:
         from app.models import CIODecisionRecord
 
         row = (
@@ -368,35 +441,31 @@ async def copy_entry_attribution_to_lifecycle(session: Any, lc: Any) -> None:
                 if attr:
                     break
 
-    if not attr and symbol:
-        from app.brokers.models import IntentType
-        from app.models import OrderIntent
-
-        intents = list(
-            (
-                await session.execute(
-                    select(OrderIntent)
-                    .where(OrderIntent.symbol == symbol)
-                    .where(
-                        OrderIntent.intent_type.in_(
-                            [IntentType.OPEN_LONG.value, IntentType.ADD_LONG.value]
-                        )
-                    )
-                    .order_by(OrderIntent.created_at.desc())
-                    .limit(8)
-                )
-            )
-            .scalars()
-            .all()
-        )
-        for intent in intents:
-            intent_meta = dict(intent.metadata_json or {})
+    want_attr = not have_attr and not attr
+    linked: list[Any] = []
+    if symbol and (want_attr or not have_prov):
+        linked = await _linked_entry_intents(session, lc, decision_id=decision_id)
+    for intent in linked:
+        intent_meta = dict(intent.metadata_json or {})
+        if want_attr and not attr:
             pulled = {k: intent_meta[k] for k in _ATTR_KEYS if intent_meta.get(k)}
             if pulled:
                 attr = pulled
                 if not decision_id and intent.decision_id:
                     lc.decision_id = intent.decision_id
-                break
+                    meta["decision_link_inferred"] = True
+        if provenance is None and not have_prov and reliable_decision_link:
+            provenance = read_provenance(intent_meta)
+        if (attr or not want_attr) and (provenance is not None or have_prov):
+            break
+
+    if provenance is not None:
+        meta = freeze_into(meta, provenance)
+    elif not have_prov and str(getattr(lc, "status", "") or "").upper() == "CLOSED":
+        # No contemporaneous record exists for this row and none ever will.
+        # Stamping today's code and config here would be an invention, so the
+        # report is told the evidence is missing instead.
+        meta[PROVENANCE_MISSING_KEY] = True
 
     if attr:
         meta = apply_attribution(meta, attr)
@@ -405,7 +474,7 @@ async def copy_entry_attribution_to_lifecycle(session: Any, lc: Any) -> None:
             if attr.get(key) and not policy.get(key):
                 policy[key] = attr[key]
         lc.exit_policy = policy
-    elif str(getattr(lc, "status", "") or "").upper() == "CLOSED":
+    elif not have_attr and str(getattr(lc, "status", "") or "").upper() == "CLOSED":
         # Nothing can attribute this row any more, so stop re-querying the
         # decision and intent tables on every sync — and let the report count
         # what is genuinely unattributable instead of silently dropping it.

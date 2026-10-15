@@ -83,3 +83,10 @@
 - coverage가 없으면 TWR은 미제공하고 미조정 NAV 변화를 별도 제공한다. 미조정 상대성과·위험값은 UNRELIABLE로 구분한다. 충분한 실제 증거가 있으면 subperiod TWR, 조정 성장률 CAGR, unitized 일별 MDD를 계산한다. broker NAV에서 비용을 재차감하지 않는다.
 - NAV 대사에는 disjoint 구성요소를 statement에서 공급할 수 있다. PnL/FX의 측정 시작·끝을 강제하고, 월간 합계를 분별/일별 구간에 배분하지 않는다. 완전한 증거를 갖춘 합성 사례에서 잔차 0/COMPLETE, 실제 자료 없는 경우 누락/INCOMPLETE를 검증했다.
 - 계산 버전 1.3.0. 입출금/회계/세션/대사/관측 기간 등 관련 테스트 138개 통과, 전체 lint/format 통과. 실제 statement 수입과 운영 적용은 대기이며 과거 성과 대사가 완료됐다고 주장하지 않는다.
+
+## 후속 9 — 29의 진입 provenance 고정 및 과거 watchlist 재분류 제거
+
+- Claude artifact `implementation-5bab509c-c143-4a12-b529-a4bef08163b8`의 구현을 검토·통합했다. 새 intent에 당시 SHA, 비밀값 제외 설정 hash, horizon·기법·모델/프롬프트 메타데이터를 고정하고 주문으로 동일 payload를 전달한다.
+- Codex 보완: 실제 CIO entry plan도 고정하고, 과거 종목/시각 추정만으로 provenance를 연결하지 못하도록 명시 decision link와 venue/time을 검증한다. 추정 decision 링크는 다음 호출에서도 권위 있는 연결로 바뀌지 않는다. SQL 시각 bound를 limit 전에 적용한다.
+- 과거 FIFO/decision 성과의 현재 watchlist fallback을 제거했다. 동결 provenance→명시 동결 trial→저장 policy/plan을 우선하며, 근거 없으면 unknown이다. legacy policy/trial은 진입 당시 고정됐다는 보장이 없어 별도 한계로 명시했다.
+- 관련 테스트 81개, 전체 lint/format 및 새 프로세스 application import 검증 통과. 운영 주문 정책은 변경하지 않았으며 배포·과거 데이터 보정도 실행하지 않았다. 상세 계약은 `docs/entry_provenance.md`.

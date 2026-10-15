@@ -12,30 +12,25 @@ from typing import Any
 
 from app.intraday.pnl import FifoClose, FifoLedger, as_utc
 from app.performance.entry_expectancy import compute_entry_reason_expectancy
+from app.performance.entry_provenance import frozen_horizon
 from app.performance.trades import (
     ClosedTrade,
     compute_trade_metrics,
     group_trade_metrics_by_horizon,
 )
 from app.universe.entry_attribution import classify_exit_reason, read_attribution
-from app.universe.horizons import UniverseHorizon
 
 
-def _horizon(lc: Any, watchlist_hz: dict[str, str]) -> str:
-    policy = dict(getattr(lc, "exit_policy", None) or {})
-    raw = policy.get("horizon")
-    if raw:
-        try:
-            return UniverseHorizon(str(raw).lower()).value
-        except ValueError:
-            pass
-    symbol = str(getattr(lc, "symbol", "") or "").upper()
-    if symbol in watchlist_hz:
-        try:
-            return UniverseHorizon(watchlist_hz[symbol].lower()).value
-        except ValueError:
-            return "unknown"
-    return "unknown"
+def _horizon(lc: Any, watchlist_hz: dict[str, str] | None = None) -> str:
+    """The horizon the trade was opened under, else unknown.
+
+    The current watchlist used to fill the gap. It cannot: the watchlist is
+    re-ranked continuously, so a symbol moved from day to medium today rewrote
+    the book a trade closed in months ago. An unlabelled old row is unknown,
+    and saying so is the point.
+    """
+    _ = watchlist_hz  # deprecated: accepted for call compatibility, not read
+    return frozen_horizon(lc) or "unknown"
 
 
 def _match_lifecycle(close: FifoClose, lifecycles: list[Any]) -> Any | None:
@@ -60,11 +55,7 @@ def _match_lifecycle(close: FifoClose, lifecycles: list[Any]) -> Any | None:
     return None if best is None else best[1]
 
 
-def _closed_trade(
-    close: FifoClose,
-    lc: Any | None,
-    watchlist_hz: dict[str, str],
-) -> ClosedTrade:
+def _closed_trade(close: FifoClose, lc: Any | None) -> ClosedTrade:
     holding = 0.0
     if close.opened_at is not None and close.closed_at is not None:
         holding = (as_utc(close.closed_at) - as_utc(close.opened_at)).total_seconds() / 60.0
@@ -78,7 +69,7 @@ def _closed_trade(
     notional = None
     risk = None
     if lc is not None:
-        horizon = _horizon(lc, watchlist_hz)
+        horizon = _horizon(lc)
         attr = read_attribution(lc)
         entry_timing = attr.get("entry_timing")
         entry_source = attr.get("entry_source")
@@ -136,11 +127,16 @@ def books_from_ledger(
     ledger: FifoLedger,
     *,
     lifecycles: list[Any],
-    watchlist_hz: dict[str, str],
+    watchlist_hz: dict[str, str] | None = None,
     period_start: datetime,
     period_end: datetime,
 ) -> dict[str, Any]:
-    """Per-currency metrics. The top level is not a cross-currency sum."""
+    """Per-currency metrics. The top level is not a cross-currency sum.
+
+    ``watchlist_hz`` is deprecated and ignored; horizons come from what was
+    frozen on the position, never from today's universe.
+    """
+    _ = watchlist_hz
     start = as_utc(period_start)
     end = as_utc(period_end)
     grouped: dict[str, list[ClosedTrade]] = defaultdict(list)
@@ -157,7 +153,7 @@ def books_from_ledger(
                 unknown[currency] += 1
                 continue
             lc = _match_lifecycle(close, lifecycles)
-            grouped[currency].append(_closed_trade(close, lc, watchlist_hz))
+            grouped[currency].append(_closed_trade(close, lc))
 
     by_currency: dict[str, Any] = {}
     for currency in sorted(set(grouped) | set(unknown)):

@@ -69,16 +69,25 @@ def universe_horizon_for_plan(
     *,
     watchlist_horizon: dict[str, str] | None = None,
 ) -> str:
-    """Resolve scalp/day/short/medium/unknown for a symbol plan."""
+    """Resolve scalp/day/short/medium/unknown from what the plan itself recorded.
+
+    Everything read here was written when the decision was made. The current
+    watchlist is not: it is re-ranked continuously, so consulting it let a
+    symbol promoted today change the book an old decision is scored in.
+    ``watchlist_horizon`` is accepted so existing callers keep working, and is
+    deliberately not read. A decision with no contemporaneous horizon is
+    unknown.
+    """
+    _ = watchlist_horizon  # deprecated: accepted, never read
     plan = plan or {}
+    frozen = plan.get("entry_provenance")
+    if isinstance(frozen, dict):
+        key = str(frozen.get("horizon") or "").strip().lower()
+        if key in _BOOKS:
+            return key
     raw = plan.get("universe_horizon") or plan.get("horizon")
     if raw:
         key = str(raw).strip().lower()
-        if key in _BOOKS:
-            return key
-    sym = str(plan.get("symbol") or "").upper()
-    if sym and watchlist_horizon and sym in watchlist_horizon:
-        key = str(watchlist_horizon[sym]).strip().lower()
         if key in _BOOKS:
             return key
     th = str(plan.get("time_horizon") or "").strip().lower()
