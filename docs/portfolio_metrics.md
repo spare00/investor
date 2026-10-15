@@ -25,6 +25,16 @@ Unique key: `(portfolio_id, as_of, valuation_kind)`.
 
 ## Limitations
 
-- Historical legacy rows are not silently backfilled or mixed into a canonical series. A future reaggregation must record its source range and calculation version.
+- Historical legacy rows are not silently backfilled or mixed into a canonical series. Explicit coverage repair is available as described below; it records its source range and calculation version.
 - Buying power and net liquidation value default from snapshot payload when broker fields absent
 - No intraday sub-minute valuation series
+
+## Explicit historical coverage repair
+
+Run `PYTHONPATH=. .venv/bin/python scripts/reaggregate_valuations.py --start 2026-08-10T00:00:00+00:00 --end 2026-10-14T23:59:59+00:00 --database-url "$REAGGREGATION_DATABASE_URL"` to inspect a deliberately selected database. The URL is required; ambient application configuration is not used. Both bounds are inclusive and require timezone offsets.
+
+The default is read-only. Save its JSON output to preserve bounds, calculation version, timestamps, counts and source snapshot evidence. Add `--apply` to commit missing canonical rows only. Existing canonical rows remain unchanged, and repeating a completed repair writes nothing. A write failure rolls back the entire transaction. Run repairs without a concurrent writer to the same historical range.
+
+Loads are capped at 5,000 source/canonical rows; `truncated: true` means counts are incomplete. Applying a truncated scan is rejected: narrow the time range or explicitly increase `--max-source-rows`. Evidence defaults to 200 rows; `--evidence-limit` controls that separate JSON limit.
+
+This repairs canonical valuation coverage from raw broker NAV. It does not recover missing broker snapshots, attribute NAV changes, reconstruct fees or convert position values to AUD. The inherited zero-valued component fields remain unattributed (`BROKER_EQUITY_UNATTRIBUTED`), not observed zeros. Full backlog 08 and P0 completion still require data validation and the remaining calculation work.
