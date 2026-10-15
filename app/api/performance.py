@@ -92,6 +92,23 @@ async def performance_returns(
     )
 
 
+@router.get("/performance/nav-reconciliation")
+async def performance_nav_reconciliation(
+    period_start: datetime,
+    period_end: datetime,
+    limit: int = Query(default=500, ge=2, le=5000),
+    session: AsyncSession = Depends(get_db_session),
+) -> dict[str, Any]:
+    from app.performance.nav_report import nav_reconciliation_report
+
+    try:
+        return await nav_reconciliation_report(
+            session, start=period_start, end=period_end, limit=limit
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+
 @router.get("/performance/risk")
 async def performance_risk(
     period_start: datetime | None = None,

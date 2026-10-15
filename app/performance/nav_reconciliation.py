@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
+from math import isfinite
 from typing import Literal
 
 ComponentName = Literal[
@@ -52,8 +53,14 @@ def reconcile_nav_change(
 ) -> dict[str, object]:
     """Reconcile a base-currency NAV movement without inventing missing data."""
     currency = reporting_currency.upper()
+    if not currency or not all(isfinite(value) for value in (opening_nav, closing_nav)):
+        raise ValueError("invalid_nav_or_reporting_currency")
     known: dict[ComponentName, ObservedComponent] = {}
     for component in components:
+        if component.name not in COMPONENTS or component.name in known:
+            raise ValueError(f"invalid_or_duplicate_component:{component.name}")
+        if component.amount is not None and not isfinite(component.amount):
+            raise ValueError(f"nonfinite_component:{component.name}")
         if component.currency.upper() != currency:
             raise ValueError(
                 f"component_currency_mismatch:{component.name}:{component.currency}->{currency}"

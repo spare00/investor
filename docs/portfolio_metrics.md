@@ -18,6 +18,8 @@ Benchmark levels must exist on every portfolio endpoint date, including the open
 
 `app.performance.nav_reconciliation` is the P0 NAV decomposition boundary. It accepts only amounts already converted into one reporting currency and records every absent component as `MISSING`; the difference between NAV movement and observed components remains an `unattributed_residual`, never an implied zero.
 
+`GET /performance/nav-reconciliation?period_start=<offset-datetime>&period_end=<offset-datetime>` reads adjacent raw broker snapshots (bounded to 500 by default, maximum 5,000; truncation is explicit). It requires matching account identity and AUD-denominated broker NAV. With versioned raw `CashBalance` and `ExchangeRate` evidence it reports cash FX using opening currency balances times the change in the broker's rates to AUD; negative balances are retained. The source IDs, period and rates are included. Missing or legacy aggregate-only evidence remains missing. This opening-exposure convention leaves FX effects of intraperiod cash movements in the residual; it does not reconstruct trades, interest, dividends, fees or external flows from their absence. Zero positions at both endpoints do not prove zero intraperiod activity. The endpoint is read-only and never subtracts costs from broker NAV again.
+
 Unique key: `(portfolio_id, as_of, valuation_kind)`.
 
 ## Current behavior
