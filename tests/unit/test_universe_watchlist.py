@@ -324,7 +324,10 @@ async def test_entry_trial_keeps_the_horizon_from_open(session: AsyncSession) ->
     again = await mon.ensure_lifecycle_from_broker(symbol="SPY", quantity=1, avg_entry=100)
     kept = dict(again.metadata_json or {})["trial"]
     assert kept["strategy_id"] == "scalp:untagged@book-v1"
-    assert dict(again.exit_policy or {})["horizon"] == "short"
+    # Watchlist rotation must not turn a live scalp into an overnight book.
+    assert dict(again.exit_policy or {})["horizon"] == "scalp"
+    assert again.max_holding_minutes == policy_for("scalp").max_holding_minutes
+    assert again.overnight_allowed is False
 
 
 @pytest.mark.asyncio

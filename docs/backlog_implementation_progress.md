@@ -133,3 +133,8 @@
 - 대시보드 그래프 제목·범례·접근성 문구·hover를 미조정 NAV/native-price 진단으로 표시했다. NAV의 입출금 영향, ETF 가격의 AUD FX·배당 재투자 제외, 각 첫 유효 관측을 기준으로 정규화한다는 점을 화면에 명시한다. 검증된 상대성과와 혼동하지 않도록 설명을 추가했다.
 - 누락된 null 가격을 JavaScript Number(null)이 0으로 바꾸던 표시 오류를 수정했다. 공백은 선을 끊고 미제공으로 유지한다. hover에도 임의의 달러 통화 표기를 붙이지 않는다.
 - dashboard/equity-chart 테스트 8개, 추출된 전체 JavaScript 문법 검사, 실제 그래프 함수의 null·0·첫 관측 기준 검사를 통과했다. 세 비교 포트폴리오·신뢰도·설정의 전체 화면 통합은 남아 있어 32는 부분이다.
+
+## 후속 16 — 전체 회귀의 보유 horizon 계약 갱신
+
+- 전체 unit 회귀(소켓 파일 제외)에서 912 통과/1 실패/2 skip을 확인했다. 실패는 watchlist를 scalp→short로 바꿀 때 live exit horizon도 short로 바뀌길 기대한 기존 assertion이었다. 앞서 수정한 11·28의 보유 규칙과 충돌하므로 scalp horizon·max holding·overnight 금지 유지로 계약을 갱신했다.
+- universe/watchlist와 horizon 안정성 23개 재검증 통과. 기존 16개 baseline agent/workflow/보유 실패는 모두 해소됐다. 소켓 파일은 이 실행에서 제외했으므로 전체 CI 통과로 확대 표현하지 않는다.
