@@ -145,3 +145,9 @@
 - Codex 보완: 최초 응답과 DB 저장/재조회 JSON을 동일하게 만들고, 분석시각을 service 생성 시 한 번 고정했다. 완료 세션·statement/benchmark available_at에 동일 시각을 적용한다. 과거 계좌 요약이 최신 전체 잔고를 표시하던 조회를 요청 기간/분석 cutoff로 제한했다. canonical/raw 두 경로를 검증했다.
 - 계산 버전 1.5.0. code/config 식별, 요청/실효 종료시각, 실제 관측 수와 완료 세션 결측 비율을 저장한다. 현재 계산 runtime mode와 원본 historical broker environment를 분리한다. 미관측 추정 비율, 고정 전체 입력 replay, caller transaction 격리는 확보됐다고 주장하지 않는다. CLI/workflow의 자동 결과 저장은 이번 범위에 포함하지 않았다.
 - 관련 53개 테스트와 전체 unit 회귀(소켓 파일 제외) 927 통과/2 skip, 전체 lint/format, CI strict mypy allowlist, 새 application import 통과. 09의 immutable 입력 추출·정확한 SQL·offline replay는 남아 있다. 실제 배포나 운영 자료 수정은 하지 않았다.
+
+## 후속 18 — 16의 관측 시간가중 장중 노출
+
+- 읽기 전용 `/performance/exposure-usage`를 추가했다. 동일 계좌·환경의 AUD NAV 대사와 실제 dated FX를 통과한 inventory만 사용하며, 직전 관측을 다음 관측/최대 유효시간까지 적분한다. 기본 300초, 상한 1800초다. 오래된 공백·미확정 자료·동시각 충돌을 무노출 0으로 처리하지 않는다.
+- 관측 시간가중 gross/cash 비중, 관측 최대 노출, 자료 coverage/unknown 초, 20% 현금 참조 초과 관측시간 및 source snapshot ID를 반환한다. 부분 관측 평균과 전체 기간 평균을 구분하고 paper/live나 다른 계좌를 합치지 않는다. 요청 종료를 현재 시각으로 제한하며 SQL 상한 초과는 묵시적 truncation 대신 거부한다.
+- 일말 flat이 장중 미운용으로 바뀌지 않는 사례, stale gap·기간 전후 경계·결측/충돌·계좌환경 혼합·DB 조회 상한을 포함한 관련 테스트 28개와 전체 lint/format 통과. 신규 위험·체결 금액 연결과 UI 표시는 남아 16은 부분이다. 주문·배포·자본배분 정책은 변경하지 않았다.

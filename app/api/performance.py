@@ -183,6 +183,32 @@ async def performance_entry_funnel(
         raise HTTPException(status_code=400, detail=str(exc)) from exc
 
 
+@router.get("/performance/exposure-usage")
+async def performance_exposure_usage(
+    period_start: datetime,
+    period_end: datetime,
+    max_observation_age_seconds: int = Query(default=300, ge=1, le=1800),
+    limit: int = Query(default=10000, ge=1, le=50000),
+    session: AsyncSession = Depends(get_db_session),
+) -> dict[str, Any]:
+    from app.performance.exposure_usage import exposure_usage_report
+    from app.performance.reaggregation import validate_bounds
+
+    try:
+        start, requested_end = validate_bounds(period_start, period_end)
+        result = await exposure_usage_report(
+            session,
+            start=start,
+            end=min(requested_end, datetime.now(UTC)),
+            max_age=timedelta(seconds=max_observation_age_seconds),
+            limit=limit,
+        )
+        result["requested_period_end"] = requested_end.isoformat()
+        return result
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+
 @router.get("/performance/comparison-portfolios")
 async def performance_comparison_portfolios(
     period_start: datetime | None = None,
