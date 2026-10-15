@@ -10,6 +10,8 @@ Raw broker cash evidence is stored separately in `account_currency_balance_snaps
 
 Performance returns, risk metrics, and drawdowns use the final mark of each completed operator-local day. Intraday observations remain available to the equity chart and are reported separately; the current local day is excluded from daily metrics until a session-close policy verifies it.
 
+Runtime relative-performance calculations use only persisted `benchmark_snapshots`; the development fixture series is never used by `PerformanceService`. If an aligned real series is unavailable, excess return, alpha, and related values remain unavailable rather than being replaced with a different period's data.
+
 Unique key: `(portfolio_id, as_of, valuation_kind)`.
 
 ## Current behavior

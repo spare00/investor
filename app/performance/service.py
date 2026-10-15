@@ -18,6 +18,7 @@ from app.models import (
     AgentOutcomeEvaluation,
     AgentReport,
     AgentRun,
+    BenchmarkSnapshotRecord,
     CIODecisionRecord,
     DailyPerformance,
     DailyWorkflowRun,
@@ -390,7 +391,7 @@ class PerformanceService:
                     )
                     valuation["gross_exposure"] = valuation["long_market_value"]
                     valuation["net_exposure"] = valuation["long_market_value"]
-        bench = load_and_align(benchmark_name, curve) if curve else None
+        bench = await self._benchmark_alignment(benchmark_name, curve)
         return {
             "valuation": valuation,
             "equity_points": len(curve),
@@ -409,7 +410,7 @@ class PerformanceService:
         curve = self._completed_daily_curve(intraday_curve)
         rets = [r for _, r in daily_returns(curve)]
         port_daily = daily_returns(curve)
-        bench = load_and_align(benchmark_name, curve)
+        bench = await self._benchmark_alignment(benchmark_name, curve)
         aligned = bench["aligned_returns"] if bench else None
         out: dict[str, Any] = {
             "time_weighted_return": time_weighted_return(rets),
@@ -436,7 +437,7 @@ class PerformanceService:
         curve = self._completed_daily_curve(await self._equity_curve(period_start, period_end))
         rets = [r for _, r in daily_returns(curve)]
         dd = max_drawdown(curve)
-        bench = load_and_align(benchmark_name, curve)
+        bench = await self._benchmark_alignment(benchmark_name, curve)
         b_rets = (
             [r for _, r in bench["aligned_returns"]] if bench and bench["aligned_returns"] else []
         )
@@ -498,6 +499,56 @@ class PerformanceService:
             timezone_name=self.settings.operator_timezone or "Australia/Brisbane",
             now=datetime.now(UTC),
         )
+
+    async def _benchmark_alignment(
+        self,
+        benchmark_name: str,
+        portfolio_curve: list[tuple[datetime, float]],
+    ) -> dict[str, Any] | None:
+        """Align only persisted benchmark evidence; never fall back to fixtures."""
+        if len(portfolio_curve) < 2:
+            return None
+        start = min(at for at, _ in portfolio_curve) - timedelta(days=7)
+        end = max(at for at, _ in portfolio_curve)
+        rows = list(
+            (
+                await self.session.execute(
+                    select(BenchmarkSnapshotRecord)
+                    .where(BenchmarkSnapshotRecord.symbol == benchmark_name.upper())
+                    .where(BenchmarkSnapshotRecord.as_of >= start)
+                    .where(BenchmarkSnapshotRecord.as_of <= end)
+                    .order_by(BenchmarkSnapshotRecord.as_of)
+                )
+            )
+            .scalars()
+            .all()
+        )
+        if not rows:
+            return None
+        series: dict[str, float] = {}
+        sources: set[str] = set()
+        value_kinds: set[str] = set()
+        for row in rows:
+            value = row.total_return_index
+            kind = "total_return_index"
+            if value is None:
+                value = row.adjusted_close
+                kind = "adjusted_close"
+            if value is None:
+                value = row.price
+                kind = "unadjusted_price"
+            if value is None or float(value) <= 0:
+                continue
+            series[row.as_of.date().isoformat()] = float(value)
+            sources.add(str(row.source))
+            value_kinds.add(kind)
+        if len(series) < 2:
+            return None
+        aligned = load_and_align(benchmark_name, portfolio_curve, source=series)
+        aligned["source"] = "benchmark_snapshots"
+        aligned["provider_sources"] = sorted(sources)
+        aligned["value_kinds"] = sorted(value_kinds)
+        return aligned
 
     async def trade_metrics(self, period_start: datetime, period_end: datetime) -> dict[str, Any]:
         from app.models import WatchlistSymbol
