@@ -88,11 +88,20 @@ def compute_drawdowns(equity_curve: Sequence[EquityPoint]) -> list[DrawdownPerio
 
 def max_drawdown(equity_curve: Sequence[EquityPoint]) -> MetricResult:
     dds = compute_drawdowns(equity_curve)
-    if not dds:
+    if len(equity_curve) < 2:
         return metric_result(
             "max_drawdown",
             None,
             status=MetricStatus.INSUFFICIENT_DATA,
+            observation_count=len(equity_curve),
+            method="peak_to_trough",
+        )
+    if not dds:
+        return metric_result(
+            "max_drawdown",
+            0.0,
+            period_start=equity_curve[0][0],
+            period_end=equity_curve[-1][0],
             observation_count=len(equity_curve),
             method="peak_to_trough",
         )

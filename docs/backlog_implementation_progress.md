@@ -31,3 +31,14 @@
 - 검증: `test_valuation_reaggregation.py`, `test_broker_recon_perf.py`, `test_daily_marks.py`, `test_performance_benchmarks.py`, `test_nav_reconciliation.py`, `test_fifo_ledger.py`, `test_phase7_performance.py` 총 64개 통과. 신규 Python 파일 3개 Ruff 통과, `git diff --check` 통과.
 - Claude 독립 전체 감사는 예산 한도에 도달해 최종 보고서를 반환하지 못했다. 위 상태표는 Codex의 코드 확인 결과이며 Claude 검증 완료를 뜻하지 않는다. review run: `run-dfa39382-8f45-4528-9769-fcc031487c21`.
 - 운영 DB 재집계, 마이그레이션, 배포, 주문/전략 변경은 실행하지 않았다.
+
+## 후속 2 — 04·05의 기간 및 관측 기준 수정
+
+- Claude 위임: `claude/backlog-05-benchmark-intervals`, artifact `implementation-6726b32d-a6e2-45b0-b153-a6bca47368e8`. 벤치마크 수준값을 계좌의 모든 시작/종료 관측일에 먼저 맞춘 후 같은 구간의 수익률을 계산한다. 금요일→화요일 계좌 수익률을 월요일→화요일 벤치마크 수익률과 비교하던 결함과, 조회 이전 자료가 기간 수익률에 섞이던 결함을 수정했다. 시작일·중간 관측일 누락은 보간 없이 미제공한다.
+- Codex 검토·통합: persisted fixture 제외, 서로 다른 지수/가격 단위 혼합 차단, 비유한 값 제외, 실제 service 경로의 상대성과 회귀 테스트. returns/risk 응답에 정렬 상태와 `currency_alignment=UNVERIFIED`, `session_alignment=CALENDAR_DATE_ONLY`를 제공한다. Claude 환경에서는 실행 도구가 없어 테스트를 실행하지 못했으며, 아래 검증은 Codex가 수행했다.
+- 04: CAGR은 요청 구간 대신 실제 완료 일별 관측 시작/끝으로 계산한다. 관측 2개 미만이면 미제공한다. 일별 MDD와 raw broker 관측 기반 장중 MDD/current drawdown을 분리하고 관측 수를 표시한다. 충분한 관측이 있는 비감소 곡선의 MDD는 자료 부족 대신 0이다.
+- 계산 의미 변경을 구별하도록 `CALCULATION_VERSION=1.1.0`으로 올렸다. 과거 저장 행을 재작성하지 않았다.
+- 관련 테스트 101개 통과. 전체 단위 테스트는 771개 통과, 18개 실패, 2개 skip. 소켓 제한에 걸린 2개는 권한 허용 후 해당 파일 7개 전부 통과했다. 나머지 16개는 변경 전 `8ab8820` 복사본에서도 동일한 테스트 ID로 실패했다(선택 실행 결과 16 실패/31 통과). 기존 실패 범위는 market-intelligence fallback, 보유 시간 청산 기대값, phase3/phase4/workflow의 에이전트 출력 검증이다. 이번 성과 계산 변경의 통과로 전체 CI 통과를 주장하지 않는다.
+- 전체 `ruff check app tests`, `ruff format --check app tests`, CI의 strict mypy 대상 3개 및 `git diff --check` 통과. 기존 린트/서식 정리는 별도 커밋 `d4cea21`로 분리했다.
+- 04·05는 여전히 부분 완료다. 외부 입출금 조정 TWR, 누락/휴일 구간의 일별 연율화 검증, US/AU 완료 세션 판정, 과거 AUD FX 및 배당 재투자 자료 공급이 남았다. 다음 우선순위는 02의 실제 NAV 대사 자료 연결과 03의 완료 세션 판정이다.
+- 배포, 운영 DB 적용, 주문·전략 정책 변경은 실행하지 않았다.

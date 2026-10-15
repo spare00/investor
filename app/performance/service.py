@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from dataclasses import asdict, is_dataclass
 from datetime import UTC, datetime, timedelta
+from math import isfinite
 from typing import Any
 from uuid import uuid4
 
@@ -417,6 +418,7 @@ class PerformanceService:
             "observation_count": len(rets),
             "intraday_observation_count": len(intraday_curve),
             "series_frequency": "completed_local_daily",
+            "benchmark_alignment": bench,
         }
         if aligned:
             out["excess_return"] = excess_return(port_daily, aligned, benchmark_name=benchmark_name)
@@ -434,19 +436,26 @@ class PerformanceService:
         benchmark_name: str = "SPY",
         risk_free_rate: float = 0.0,
     ) -> dict[str, Any]:
-        curve = self._completed_daily_curve(await self._equity_curve(period_start, period_end))
+        intraday_curve = await self._equity_curve(period_start, period_end)
+        curve = self._completed_daily_curve(intraday_curve)
         rets = [r for _, r in daily_returns(curve)]
         dd = max_drawdown(curve)
         bench = await self._benchmark_alignment(benchmark_name, curve)
         b_rets = (
             [r for _, r in bench["aligned_returns"]] if bench and bench["aligned_returns"] else []
         )
-        years = max((period_end - period_start).total_seconds() / (365.25 * 86400), 1 / 365.25)
+        observed_start = _as_utc(curve[0][0]) if curve else None
+        observed_end = _as_utc(curve[-1][0]) if curve else None
+        years = (
+            (observed_end - observed_start).total_seconds() / (365.25 * 86400)
+            if observed_start is not None and observed_end is not None
+            else 0.0
+        )
         start_eq = curve[0][1] if curve else 0.0
         end_eq = curve[-1][1] if curve else 0.0
         return {
             "cagr": cagr(
-                start_eq, end_eq, years=years, period_start=period_start, period_end=period_end
+                start_eq, end_eq, years=years, period_start=observed_start, period_end=observed_end
             ),
             "volatility": annualized_volatility(
                 rets, period_start=period_start, period_end=period_end
@@ -459,6 +468,13 @@ class PerformanceService:
             ),
             "sortino": sortino_ratio(rets, risk_free_rate=risk_free_rate),
             "max_drawdown": dd,
+            "intraday_max_drawdown": max_drawdown(intraday_curve),
+            "series_frequency": "completed_local_daily",
+            "observation_count": len(rets),
+            "intraday_observation_count": len(intraday_curve),
+            "observed_start": observed_start.isoformat() if observed_start else None,
+            "observed_end": observed_end.isoformat() if observed_end else None,
+            "benchmark_alignment": bench,
             "beta": beta(rets, b_rets, benchmark_name=benchmark_name) if b_rets else None,
             "alpha": alpha(
                 rets, b_rets, risk_free_rate=risk_free_rate, benchmark_name=benchmark_name
@@ -474,7 +490,8 @@ class PerformanceService:
         }
 
     async def drawdowns(self, period_start: datetime, period_end: datetime) -> dict[str, Any]:
-        curve = self._completed_daily_curve(await self._equity_curve(period_start, period_end))
+        intraday_curve = await self._equity_curve(period_start, period_end)
+        curve = self._completed_daily_curve(intraday_curve)
         periods = compute_drawdowns(curve)
         return {
             "periods": [
@@ -490,10 +507,16 @@ class PerformanceService:
             ],
             "max_drawdown": max_drawdown(curve),
             "current_drawdown": current_drawdown(curve),
+            "intraday_max_drawdown": max_drawdown(intraday_curve),
+            "intraday_current_drawdown": current_drawdown(intraday_curve),
+            "intraday_observation_count": len(intraday_curve),
+            "intraday_series_frequency": "raw_broker_observations",
             "series_frequency": "completed_local_daily",
         }
 
-    def _completed_daily_curve(self, curve: list[tuple[datetime, float]]) -> list[tuple[datetime, float]]:
+    def _completed_daily_curve(
+        self, curve: list[tuple[datetime, float]]
+    ) -> list[tuple[datetime, float]]:
         return completed_daily_marks(
             curve,
             timezone_name=self.settings.operator_timezone or "Australia/Brisbane",
@@ -508,7 +531,9 @@ class PerformanceService:
         """Align only persisted benchmark evidence; never fall back to fixtures."""
         if len(portfolio_curve) < 2:
             return None
-        start = min(at for at, _ in portfolio_curve) - timedelta(days=7)
+        start = min(at for at, _ in portfolio_curve).replace(
+            hour=0, minute=0, second=0, microsecond=0
+        )
         end = max(at for at, _ in portfolio_curve)
         rows = list(
             (
@@ -529,6 +554,8 @@ class PerformanceService:
         sources: set[str] = set()
         value_kinds: set[str] = set()
         for row in rows:
+            if str(row.source).strip().lower() in {"", "fixture"}:
+                continue
             value = row.total_return_index
             kind = "total_return_index"
             if value is None:
@@ -537,17 +564,21 @@ class PerformanceService:
             if value is None:
                 value = row.price
                 kind = "unadjusted_price"
-            if value is None or float(value) <= 0:
+            if value is None or not isfinite(float(value)) or float(value) <= 0:
                 continue
             series[row.as_of.date().isoformat()] = float(value)
             sources.add(str(row.source))
             value_kinds.add(kind)
-        if len(series) < 2:
+        # A total-return index and a price series have unrelated scales.
+        # Switching between them inside a comparison creates fictitious returns.
+        if len(series) < 2 or len(value_kinds) != 1:
             return None
         aligned = load_and_align(benchmark_name, portfolio_curve, source=series)
         aligned["source"] = "benchmark_snapshots"
         aligned["provider_sources"] = sorted(sources)
         aligned["value_kinds"] = sorted(value_kinds)
+        aligned["currency_alignment"] = "UNVERIFIED"
+        aligned["session_alignment"] = "CALENDAR_DATE_ONLY"
         return aligned
 
     async def trade_metrics(self, period_start: datetime, period_end: datetime) -> dict[str, Any]:

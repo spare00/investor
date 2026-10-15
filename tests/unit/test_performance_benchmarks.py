@@ -2,6 +2,7 @@
 
 from collections.abc import AsyncGenerator
 from datetime import UTC, datetime, timedelta
+from unittest.mock import AsyncMock
 
 import pytest
 import pytest_asyncio
@@ -55,3 +56,72 @@ async def test_benchmark_alignment_requires_persisted_marks(session: AsyncSessio
     assert aligned is not None
     assert aligned["source"] == "benchmark_snapshots"
     assert aligned["provider_sources"] == ["ibkr"]
+
+
+@pytest.mark.asyncio
+async def test_persisted_fixture_is_not_runtime_evidence(session: AsyncSession) -> None:
+    start = datetime(2026, 10, 1, tzinfo=UTC)
+    for offset in (0, 1):
+        session.add(
+            BenchmarkSnapshotRecord(
+                symbol="SPY",
+                as_of=start + timedelta(days=offset),
+                price=100.0 + offset,
+                source="fixture",
+            )
+        )
+    await session.flush()
+    svc = PerformanceService(session, settings=Settings(app_env=AppEnv.TEST))
+    assert (
+        await svc._benchmark_alignment("SPY", [(start, 100.0), (start + timedelta(days=1), 101.0)])
+        is None
+    )
+
+
+@pytest.mark.asyncio
+async def test_relative_returns_do_not_mix_index_and_price_scales(session: AsyncSession) -> None:
+    start = datetime(2026, 10, 1, tzinfo=UTC)
+    session.add_all(
+        [
+            BenchmarkSnapshotRecord(
+                symbol="SPY", as_of=start, price=500.0, total_return_index=100.0, source="ibkr"
+            ),
+            BenchmarkSnapshotRecord(
+                symbol="SPY", as_of=start + timedelta(days=1), price=505.0, source="ibkr"
+            ),
+        ]
+    )
+    await session.flush()
+    svc = PerformanceService(session, settings=Settings(app_env=AppEnv.TEST))
+    assert (
+        await svc._benchmark_alignment("SPY", [(start, 100.0), (start + timedelta(days=1), 101.0)])
+        is None
+    )
+
+
+@pytest.mark.asyncio
+async def test_runtime_compares_identical_intervals_and_periods(session: AsyncSession) -> None:
+    friday = datetime(2024, 1, 5, 6, tzinfo=UTC)
+    tuesday = friday + timedelta(days=4)
+    for at, value in [
+        (friday - timedelta(days=1), 50.0),
+        (friday, 100.0),
+        (friday + timedelta(days=3), 110.0),
+        (tuesday, 121.0),
+    ]:
+        session.add(
+            BenchmarkSnapshotRecord(
+                symbol="SPY", as_of=at, price=value, total_return_index=value, source="ibkr"
+            )
+        )
+    await session.flush()
+    svc = PerformanceService(session, settings=Settings(app_env=AppEnv.TEST))
+    curve = [(friday, 100.0), (tuesday, 121.0)]
+    svc._equity_curve = AsyncMock(return_value=curve)
+    result = await svc.returns_summary(friday - timedelta(days=1), tuesday)
+    assert result["active_return"].value == pytest.approx(0.0)
+    alignment = await svc._benchmark_alignment("SPY", curve)
+    assert alignment is not None
+    assert alignment["aligned_returns"][0][1] == pytest.approx(0.21)
+    assert alignment["period_return"].value == pytest.approx(0.21)
+    assert alignment["period_return"].period_start == friday

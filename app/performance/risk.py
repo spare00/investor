@@ -32,7 +32,7 @@ def cagr(
         return metric_result(
             "cagr",
             None,
-            status=MetricStatus.UNRELIABLE if start_value <= 0 else MetricStatus.INSUFFICIENT_DATA,
+            status=MetricStatus.INSUFFICIENT_DATA if years <= 0 else MetricStatus.UNRELIABLE,
             period_start=period_start,
             period_end=period_end,
             method="geometric",
