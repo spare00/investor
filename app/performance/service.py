@@ -24,6 +24,7 @@ from app.models import (
     DecisionEvaluationRecord,
     MarketSnapshot,
     PortfolioSnapshot,
+    PortfolioValuationRecord,
     PositionLifecycle,
 )
 from app.performance.agent_eval import (
@@ -64,6 +65,11 @@ from app.performance.risk import (
 )
 from app.performance.types import CALCULATION_VERSION, MetricResult
 from app.performance.valuation import build_portfolio_valuation, positions_from_snapshot_payload
+from app.performance.valuation_store import (
+    CANONICAL_PORTFOLIO_ID,
+    CANONICAL_VALUATION_KIND,
+    snapshot_id_from_valuation,
+)
 
 
 def _jsonable(value: Any) -> Any:
@@ -181,6 +187,17 @@ class PerformanceService:
     async def _equity_curve(
         self, period_start: datetime, period_end: datetime
     ) -> list[tuple[datetime, float]]:
+        canonical = await self.session.execute(
+            select(PortfolioValuationRecord)
+            .where(PortfolioValuationRecord.portfolio_id == CANONICAL_PORTFOLIO_ID)
+            .where(PortfolioValuationRecord.valuation_kind == CANONICAL_VALUATION_KIND)
+            .where(PortfolioValuationRecord.as_of >= period_start)
+            .where(PortfolioValuationRecord.as_of <= period_end)
+            .order_by(PortfolioValuationRecord.as_of)
+        )
+        valuations = list(canonical.scalars().all())
+        if valuations:
+            return [(row.as_of, row.equity) for row in valuations]
         result = await self.session.execute(
             select(PortfolioSnapshot)
             .where(PortfolioSnapshot.as_of >= period_start)
@@ -309,12 +326,50 @@ class PerformanceService:
         benchmark_name: str = "SPY",
     ) -> dict[str, Any]:
         curve = await self._equity_curve(period_start, period_end)
-        latest = await self.session.execute(
-            select(PortfolioSnapshot).order_by(PortfolioSnapshot.as_of.desc()).limit(1)
+        latest_valuation = await self.session.execute(
+            select(PortfolioValuationRecord)
+            .where(PortfolioValuationRecord.portfolio_id == CANONICAL_PORTFOLIO_ID)
+            .where(PortfolioValuationRecord.valuation_kind == CANONICAL_VALUATION_KIND)
+            .order_by(PortfolioValuationRecord.as_of.desc())
+            .limit(1)
         )
-        snap = latest.scalar_one_or_none()
+        canonical = latest_valuation.scalar_one_or_none()
+        snap = None
+        if canonical is not None:
+            source_id = snapshot_id_from_valuation(canonical)
+            if source_id is not None:
+                snap = (
+                    await self.session.execute(
+                        select(PortfolioSnapshot).where(PortfolioSnapshot.id == source_id)
+                    )
+                ).scalar_one_or_none()
+        if snap is None:
+            latest = await self.session.execute(
+                select(PortfolioSnapshot).order_by(PortfolioSnapshot.as_of.desc()).limit(1)
+            )
+            snap = latest.scalar_one_or_none()
         valuation = None
-        if snap:
+        if canonical is not None:
+            valuation = {
+                "portfolio_id": canonical.portfolio_id,
+                "as_of": canonical.as_of,
+                "valuation_kind": canonical.valuation_kind,
+                "cash": canonical.cash,
+                "long_market_value": canonical.long_market_value,
+                "short_market_value": canonical.short_market_value,
+                "gross_exposure": canonical.gross_exposure,
+                "net_exposure": canonical.net_exposure,
+                "equity": canonical.equity,
+                "fees": canonical.fees_day,
+                "slippage": canonical.estimated_slippage_day,
+                "benchmarks": canonical.benchmark_values or {},
+                "source_snapshot_ids": canonical.source_snapshot_ids or [],
+                "positions": positions_from_snapshot_payload(
+                    snap.payload if snap is not None else None
+                ),
+                "data_quality": canonical.data_quality,
+            }
+        elif snap:
             payload = snap.payload if isinstance(snap.payload, dict) else {}
             valuation = build_portfolio_valuation(
                 portfolio_id="default",

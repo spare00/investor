@@ -15,7 +15,8 @@ from app.core.database import Base
 from app.execution.position_manager import PositionManager
 from app.execution.reconciliation import BrokerBook, ReconciliationService
 from app.intraday.broker_updates import BrokerUpdateProcessor
-from app.models import Order, PortfolioSnapshot
+from app.models import Order, PortfolioSnapshot, PortfolioValuationRecord
+from app.performance.service import PerformanceService
 
 
 @pytest_asyncio.fixture
@@ -42,6 +43,21 @@ async def test_sync_skips_unchanged_snapshot(session: AsyncSession) -> None:
     assert second["snapshot_written"] is False
     snaps = list((await session.execute(select(PortfolioSnapshot))).scalars().all())
     assert len(snaps) == 1
+    valuations = list((await session.execute(select(PortfolioValuationRecord))).scalars().all())
+    assert len(valuations) == 1
+    assert valuations[0].equity == pytest.approx(50_000.0)
+    assert valuations[0].source_snapshot_ids == [str(snaps[0].id)]
+
+    curve = await PerformanceService(session, settings=settings)._equity_curve(
+        snaps[0].as_of,
+        snaps[0].as_of,
+    )
+    assert curve == [(valuations[0].as_of, valuations[0].equity)]
+    summary = await PerformanceService(session, settings=settings).portfolio_summary(
+        snaps[0].as_of,
+        snaps[0].as_of,
+    )
+    assert summary["valuation"]["valuation_kind"] == "BROKER_MARK_TO_MARKET"
 
 
 @pytest.mark.asyncio

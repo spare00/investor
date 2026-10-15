@@ -293,6 +293,12 @@ class PositionManager:
             self.session.add(snap)
             snapshot_written = True
             await self.session.flush()
+            # Import here to keep the broker sync module independent while the
+            # intraday package is being initialised (it also imports this
+            # manager).
+            from app.performance.valuation_store import persist_broker_snapshot_valuation
+
+            await persist_broker_snapshot_valuation(self.session, snap)
         else:
             snap = last
 
