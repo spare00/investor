@@ -3,7 +3,7 @@
 원본: `docs/improvement_backlog_2026-10-15.md` (로컬 분석 문서로 gitignore 대상). 이 파일은 코드와 함께 보존하는 진행 기록이다.
 
 
-현재 구현 기준: `44a535b` (2026-10-16 Brisbane). 구현과 배포·실데이터·전진 검증을 구분한다. 마지막 전체 unit 회귀는 소켓 제외 1,036 통과/2 skip이다. 계산 버전은 1.5.0이다. 아래 표의 격리 worktree 산출물은 메인 통합·전체 회귀 전까지 구현 근거로 간주하지 않는다.
+현재 구현 기준: `089b4bf` 및 아래 P1-17 통합 (2026-10-16 Brisbane). 구현과 배포·실데이터·전진 검증을 구분한다. 마지막 전체 unit 회귀는 소켓 제외 1,072 통과/2 skip이다. 계산 버전은 1.5.0이다. 아래 표의 격리 worktree 산출물은 메인 통합·전체 회귀 전까지 구현 근거로 간주하지 않는다.
 
 | ID | 현재 상태 | 구현 근거 / 남은 완료 조건 |
 |---|---|---|
@@ -23,7 +23,7 @@
 | 14 | 부분 | `8ff33b6` 빈 LLM 응답 차단, cloud fail-closed/local 규칙 경계·0.50 휴리스틱 재현. 운영 fake 선택 경로 점검 남음. |
 | 15 | 부분 | 읽기 전용 `/performance/cash-sleeve-targets`가 현금/슬리브 목표 편차·미달 금액·관측 기간·원인·예외·알림 후보를 반환. UI·실제 운영 자료 검증 및 alert delivery는 남음. |
 | 16 | 부분 | `533b4a5` fresh AUD inventory의 시간가중 gross/cash·관측 최대·자료 coverage API. 신규 위험·체결 금액·UI 남음. |
-| 17 | 격리 구현·통합 대기 | Claude worktree에 읽기 전용 AU 주문 경로 진단·문서·테스트가 있으며 전용 27개/Ruff 통과. 메인 통합·전체 회귀 및 실제 배포/계약·권한·broker 거절·보호 상태 증거 확인이 남음. |
+| 17 | 부분 | 읽기 전용 `/execution/au-order-path`가 persisted AU 주문·execution·broker event·lifecycle 증거로 계약/거래소/통화/최종 주문형/broker 결과/보호 상태를 분리한다. 실제 배포·계약/권한·broker 거절·보호 상태 증거 확인은 남음. |
 | 18 | 격리 구현·결함 수정 대기 | Claude worktree에 읽기 전용 reconciliation monitor가 있으나 상태 전이 회귀 1건 실패(29 pass/1 fail)로 메인 미통합. 결함 수정·전용/전체 회귀 뒤 실제 잔고·보호주문·외화 차입 증거 대조가 남음. |
 | 19 | 구현·자료 대기 | 발표/수정 시점이 보존된 금리·물가·고용·신용 과거 경로 필요. 현재 macro collector는 stub뿐임. |
 | 20 | 구현 대기 | 금리 정책 국면과 위험 국면의 별도 상태·금리 변경 원인/예상 대비 변화 필요. |
@@ -203,3 +203,9 @@
 - bridge 회귀 5개와 실제 Claude read-only/Bash/pytest smoke test를 통과했다. 위임 자체의 OAuth DNS 오류는 일시적인 외부 연결 문제였으며, 이후 실제 구현 위임이 정상 실행됐다.
 - 17의 격리 worktree(`/Users/brkim/git/.claude-bridge-7b3aecbabb14`)는 AU contract·exchange·currency·quote/권한·최종 주문형·broker 결과와 보호주문 증거를 읽기 전용으로 분리하는 산출물을 만들었다. 전용 27개와 Ruff는 통과했지만 아직 메인에 통합하지 않았다.
 - 18의 격리 worktree(`/Users/brkim/git/.claude-bridge-ddd376fa2e2a`)는 persisted broker holding/app position/protective order/foreign borrow 대조 산출물을 만들었다. Ruff는 통과했으나 immutable diagnostic이 `MISMATCH`에서 `RECONCILED`로 바뀔 때 새 행을 남기지 않는 회귀가 1건 확인됐다(29 pass, 1 fail). 따라서 수정·재검증 전에는 통합하거나 완료로 기록하지 않는다.
+
+## 후속 24 — 17의 AU 주문 경로 읽기 전용 진단
+
+- `/execution/au-order-path`는 기간 내 저장된 AU 주문·체결·broker event·position lifecycle만 조회해 contract 식별, routing/exchange·currency, final order form, broker 결과와 보호주문 상태의 증거를 단계별로 표시한다. 관측되지 않은 항목은 성공으로 추정하지 않고 `UNOBSERVED`/unknown으로 유지한다.
+- Claude Code 격리 worktree 산출물을 검토·통합했다. 전용·API·인접 실행 경로 97개와 Ruff를 통과했고, 전체 unit 회귀는 1,072 passed, 2 skipped였다.
+- 이 진단은 broker 호출·주문·정책·보호주문을 변경하지 않는다. 실제 배포 이력, IBKR 권한/계약 qualification, 실제 거절 및 보호 상태의 운영 증거는 별도로 수집·대조해야 한다.

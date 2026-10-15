@@ -2,10 +2,11 @@
 
 from __future__ import annotations
 
+from datetime import datetime
 from typing import Any
 from uuid import UUID
 
-from fastapi import APIRouter, Depends, HTTPException
+from fastapi import APIRouter, Depends, HTTPException, Query
 from pydantic import BaseModel, Field
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -17,6 +18,13 @@ from app.execution.reconciliation import ReconciliationService
 from app.execution.safety_controls import trading_controls
 from app.execution.service import ExecutionService
 from app.models import Order, OrderApproval, OrderIntent, PretradeRiskCheck
+from app.observability.au_order_path_store import (
+    MAX_BROKER_EVENT_ROWS,
+    MAX_EXECUTION_ROWS,
+    MAX_LIFECYCLE_ROWS,
+    MAX_ORDER_ROWS,
+    au_order_path_report,
+)
 from app.risk import PortfolioRiskView
 from app.schemas.cio import CIODecision
 
@@ -160,6 +168,37 @@ async def list_reconciliation(session: AsyncSession = Depends(get_db_session)) -
             for r in rows
         ]
     }
+
+
+@router.get("/au-order-path")
+async def au_order_path(
+    period_start: datetime,
+    period_end: datetime,
+    order_limit: int = Query(default=MAX_ORDER_ROWS, ge=1, le=MAX_ORDER_ROWS),
+    execution_limit: int = Query(default=MAX_EXECUTION_ROWS, ge=1, le=MAX_EXECUTION_ROWS),
+    broker_event_limit: int = Query(default=MAX_BROKER_EVENT_ROWS, ge=1, le=MAX_BROKER_EVENT_ROWS),
+    lifecycle_limit: int = Query(default=MAX_LIFECYCLE_ROWS, ge=1, le=MAX_LIFECYCLE_ROWS),
+    session: AsyncSession = Depends(get_db_session),
+) -> dict[str, Any]:
+    """Where AU (ASX) orders stopped, from persisted evidence only.
+
+    Read-only and replayable: it executes ``SELECT`` statements, contacts no
+    broker, and changes no order, policy or execution behaviour. Stages with
+    no recorded evidence are reported ``UNOBSERVED`` rather than passed.
+    """
+    try:
+        return await au_order_path_report(
+            session,
+            start=period_start,
+            end=period_end,
+            settings=get_settings(),
+            order_limit=order_limit,
+            execution_limit=execution_limit,
+            broker_event_limit=broker_event_limit,
+            lifecycle_limit=lifecycle_limit,
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
 
 
 @router.post("/intents/build")

@@ -70,6 +70,7 @@ IBKR’s unique instrument key is **`conId`**. The app:
 ## Notes
 
 - First cutover is **US equities** via `SMART`/`USD`. Pass `OrderRequest.venue="AU"` (or set `PRIMARY_VENUE=AU`) so qualification prefers `SMART`/`AUD` (ASX primary). Direct `ASX` routing may require Gateway precautionary allow (error 10311). Dual-book scheduler: set `ENABLED_VENUES=US,AU` — see `docs/scheduler_and_leases.md`.
+- What actually happened to the AU orders already recorded (contract identity, routing refusals, marketable-limit conversion, resting stops, fills) is read back by the read-only `GET /execution/au-order-path` — see `docs/au_order_path.md`.
 - `clientId` must be unique per Gateway connection (avoid colliding with TWS UI tools).
 - Outside RTH, IB may emit **Warning 399** (`ValidationError` → held until open). We map that to `accepted` / working, not rejected.
 - Paper order smoke (far limit buy → open → cancel) was verified via `IbkrBroker` and `OrderManager`. Cancel resting test orders; do not leave far limits overnight.
