@@ -2,6 +2,7 @@
 
 from app.models.entities import (
     AccountCurrencyBalanceSnapshot,
+    AccountingEvidenceRecord,
     AgentCalibrationRecord,
     AgentEvaluationRecord,
     AgentOutcomeEvaluation,
@@ -70,6 +71,7 @@ from app.models.entities import (
 )
 
 __all__ = [
+    "AccountingEvidenceRecord",
     "AgentCalibrationRecord",
     "AgentEvaluationRecord",
     "AgentOutcomeEvaluation",

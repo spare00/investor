@@ -1154,6 +1154,22 @@ class OperationalMetricRecord(Base, TimestampMixin):
     calculation_version: Mapped[str] = mapped_column(String(32), nullable=False, default="perf_v1")
 
 
+class AccountingEvidenceRecord(Base, TimestampMixin):
+    __tablename__ = "accounting_evidence"
+    __table_args__ = (UniqueConstraint("checksum", name="uq_accounting_evidence_checksum"),)
+
+    id: Mapped[uuid.UUID] = mapped_column(Uuid(as_uuid=True), primary_key=True, default=_uuid)
+    checksum: Mapped[str] = mapped_column(String(64), nullable=False)
+    source_document_sha256: Mapped[str] = mapped_column(String(64), nullable=False)
+    source: Mapped[str] = mapped_column(String(128), nullable=False)
+    account_reference: Mapped[str] = mapped_column(String(128), nullable=False, index=True)
+    broker_environment: Mapped[str] = mapped_column(String(16), nullable=False)
+    period_start: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+    period_end: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+    available_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+    payload: Mapped[dict[str, Any]] = mapped_column(JSONType, nullable=False)
+
+
 class BenchmarkSnapshotRecord(Base, TimestampMixin):
     __tablename__ = "benchmark_snapshots"
     __table_args__ = (Index("ix_benchmark_snapshots_symbol_as_of", "symbol", "as_of"),)

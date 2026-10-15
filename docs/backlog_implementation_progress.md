@@ -69,3 +69,10 @@
 
 - 0015의 revision ID가 39자로 Alembic 기본 `version_num VARCHAR(32)`에 들어가지 않는 결함을 발견했다. 현재 연결 DB에 미적용인 것을 확인한 변경이므로 적용 전에 ID를 `0015_currency_balances`로 수정했다. revision 길이 회귀 검사를 추가했다.
 - 테이블 DDL이나 기존 데이터는 바꾸지 않았으며 운영 마이그레이션은 실행하지 않았다.
+
+## 후속 7 — 02·04·09의 statement 증거 및 정확 TWR 계산 경계
+
+- 원본 해시·정규화 해시·redacted 계좌·paper/live·조회 기간·이용 가능 시각·분류별 완전성 선언을 보존하는 `AccountingDocument`와 append-only 멱등 수입 경로, 0016 마이그레이션을 추가했다. 기본 CLI는 DB 연결도 하지 않고 검증만 한다. 적용에는 명시 DB와 원본 파일 해시 일치가 필요하다.
+- 원본 통화·과거 환율·실제/추정 구분을 검증한다. 완전성이 선언되지 않은 거래 부재는 0으로 해석하지 않는다. 이 계약은 정규화 명세 수입이며 IBKR PDF/XML 자동 파서나 statement 진위 검증기가 아니다.
+- 입출금 직전 AUD NAV와 실제 환산액이 있으면 subperiod chain-link로 정확 TWR을 계산하는 순수 함수를 추가했다. coverage 부족·NAV 부족·추정 FX·모호한 동시 입출금은 미제공한다. 수수료를 broker NAV에서 재차감하지 않는다.
+- 관련 테스트 33개 통과. 0015/0016 실제 SQLite upgrade/downgrade 검증 포함. 운영 적용·statement 실제 수입·runtime return API 연결은 별도 단계다. 명세와 JSON schema는 `docs/accounting_evidence.md` 참조.

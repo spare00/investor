@@ -1,0 +1,177 @@
+{
+  "$defs": {
+    "AccountingEvent": {
+      "additionalProperties": false,
+      "properties": {
+        "event_id": {
+          "maxLength": 128,
+          "minLength": 1,
+          "title": "Event Id",
+          "type": "string"
+        },
+        "kind": {
+          "enum": [
+            "external_flow",
+            "interest",
+            "dividend",
+            "commission",
+            "other_adjustment"
+          ],
+          "title": "Kind",
+          "type": "string"
+        },
+        "occurred_at": {
+          "format": "date-time",
+          "title": "Occurred At",
+          "type": "string"
+        },
+        "amount": {
+          "title": "Amount",
+          "type": "number"
+        },
+        "currency": {
+          "pattern": "^[A-Z]{3}$",
+          "title": "Currency",
+          "type": "string"
+        },
+        "fx_to_aud": {
+          "exclusiveMinimum": 0,
+          "title": "Fx To Aud",
+          "type": "number"
+        },
+        "fx_as_of": {
+          "format": "date-time",
+          "title": "Fx As Of",
+          "type": "string"
+        },
+        "fx_source": {
+          "maxLength": 128,
+          "minLength": 1,
+          "title": "Fx Source",
+          "type": "string"
+        },
+        "conversion_quality": {
+          "enum": [
+            "ACTUAL",
+            "ESTIMATED"
+          ],
+          "title": "Conversion Quality",
+          "type": "string"
+        },
+        "nav_before_flow_aud": {
+          "anyOf": [
+            {
+              "exclusiveMinimum": 0,
+              "type": "number"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Nav Before Flow Aud"
+        }
+      },
+      "required": [
+        "event_id",
+        "kind",
+        "occurred_at",
+        "amount",
+        "currency",
+        "fx_to_aud",
+        "fx_as_of",
+        "fx_source",
+        "conversion_quality"
+      ],
+      "title": "AccountingEvent",
+      "type": "object"
+    }
+  },
+  "additionalProperties": false,
+  "properties": {
+    "schema_version": {
+      "const": 1,
+      "title": "Schema Version",
+      "type": "integer"
+    },
+    "source": {
+      "maxLength": 128,
+      "minLength": 1,
+      "title": "Source",
+      "type": "string"
+    },
+    "source_document_sha256": {
+      "pattern": "^[a-f0-9]{64}$",
+      "title": "Source Document Sha256",
+      "type": "string"
+    },
+    "account_reference": {
+      "pattern": "^acct_\\*\\*\\*[A-Za-z0-9]{1,4}$",
+      "title": "Account Reference",
+      "type": "string"
+    },
+    "broker_environment": {
+      "enum": [
+        "paper",
+        "live"
+      ],
+      "title": "Broker Environment",
+      "type": "string"
+    },
+    "reporting_currency": {
+      "const": "AUD",
+      "title": "Reporting Currency",
+      "type": "string"
+    },
+    "period_start": {
+      "format": "date-time",
+      "title": "Period Start",
+      "type": "string"
+    },
+    "period_end": {
+      "format": "date-time",
+      "title": "Period End",
+      "type": "string"
+    },
+    "available_at": {
+      "format": "date-time",
+      "title": "Available At",
+      "type": "string"
+    },
+    "complete_categories": {
+      "items": {
+        "enum": [
+          "external_flow",
+          "interest",
+          "dividend",
+          "commission",
+          "other_adjustment"
+        ],
+        "type": "string"
+      },
+      "title": "Complete Categories",
+      "type": "array"
+    },
+    "events": {
+      "items": {
+        "$ref": "#/$defs/AccountingEvent"
+      },
+      "maxItems": 50000,
+      "title": "Events",
+      "type": "array"
+    }
+  },
+  "required": [
+    "schema_version",
+    "source",
+    "source_document_sha256",
+    "account_reference",
+    "broker_environment",
+    "reporting_currency",
+    "period_start",
+    "period_end",
+    "available_at"
+  ],
+  "title": "AccountingDocument",
+  "type": "object"
+}
