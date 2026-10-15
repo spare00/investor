@@ -83,12 +83,16 @@ async def performance_returns(
     period_start: datetime | None = None,
     period_end: datetime | None = None,
     benchmark: str | None = None,
+    evidence_checksum: str | None = Query(default=None, pattern=r"^[a-f0-9]{64}$"),
     session: AsyncSession = Depends(get_db_session),
 ) -> dict[str, Any]:
     start, end = _period(period_start, period_end)
     settings = get_settings()
     return await _svc(session).returns_summary(
-        start, end, benchmark_name=benchmark or settings.primary_benchmark
+        start,
+        end,
+        benchmark_name=benchmark or settings.primary_benchmark,
+        evidence_checksum=evidence_checksum,
     )
 
 
@@ -97,13 +101,18 @@ async def performance_nav_reconciliation(
     period_start: datetime,
     period_end: datetime,
     limit: int = Query(default=500, ge=2, le=5000),
+    evidence_checksum: str | None = Query(default=None, pattern=r"^[a-f0-9]{64}$"),
     session: AsyncSession = Depends(get_db_session),
 ) -> dict[str, Any]:
     from app.performance.nav_report import nav_reconciliation_report
 
     try:
         return await nav_reconciliation_report(
-            session, start=period_start, end=period_end, limit=limit
+            session,
+            start=period_start,
+            end=period_end,
+            limit=limit,
+            evidence_checksum=evidence_checksum,
         )
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
@@ -115,6 +124,7 @@ async def performance_risk(
     period_end: datetime | None = None,
     benchmark: str | None = None,
     risk_free_rate: float | None = None,
+    evidence_checksum: str | None = Query(default=None, pattern=r"^[a-f0-9]{64}$"),
     session: AsyncSession = Depends(get_db_session),
 ) -> dict[str, Any]:
     start, end = _period(period_start, period_end)
@@ -126,6 +136,7 @@ async def performance_risk(
         risk_free_rate=risk_free_rate
         if risk_free_rate is not None
         else settings.risk_free_rate_annual,
+        evidence_checksum=evidence_checksum,
     )
 
 
@@ -133,10 +144,11 @@ async def performance_risk(
 async def performance_drawdowns(
     period_start: datetime | None = None,
     period_end: datetime | None = None,
+    evidence_checksum: str | None = Query(default=None, pattern=r"^[a-f0-9]{64}$"),
     session: AsyncSession = Depends(get_db_session),
 ) -> dict[str, Any]:
     start, end = _period(period_start, period_end)
-    return await _svc(session).drawdowns(start, end)
+    return await _svc(session).drawdowns(start, end, evidence_checksum=evidence_checksum)
 
 
 @router.get("/performance/trades")

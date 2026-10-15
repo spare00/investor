@@ -15,7 +15,9 @@ from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.models import PortfolioSnapshot
-from app.performance.nav_reconciliation import ObservedComponent, reconcile_nav_change
+from app.performance.accounting_evidence import AccountingDocument
+from app.performance.evidence_store import interval_statement
+from app.performance.nav_reconciliation import COMPONENTS, ObservedComponent, reconcile_nav_change
 from app.performance.reaggregation import validate_bounds
 from app.performance.types import CALCULATION_VERSION
 
@@ -51,7 +53,11 @@ def _tag_values(account: dict[str, Any], tag: str) -> dict[str, float] | None:
 
 
 def snapshot_pair_report(
-    opening: PortfolioSnapshot, closing: PortfolioSnapshot, *, reporting_currency: str = "AUD"
+    opening: PortfolioSnapshot,
+    closing: PortfolioSnapshot,
+    *,
+    reporting_currency: str = "AUD",
+    document: AccountingDocument | None = None,
 ) -> dict[str, Any]:
     start, end = _utc(opening.as_of), _utc(closing.as_of)
     if start >= end:
@@ -70,7 +76,7 @@ def snapshot_pair_report(
         "cash_fx_method": "opening_currency_cash_times_change_in_broker_exchange_rate",
         "notes": [
             "Endpoint inventory does not establish absence of intraperiod trades.",
-            "No statement coverage: interest, dividends, fees and external flows remain unknown.",
+            "Categories without complete statement coverage remain unknown.",
             "FX attribution of intraperiod cash movements remains in the residual.",
             "This report never changes broker NAV or subtracts costs again.",
         ],
@@ -116,6 +122,49 @@ def snapshot_pair_report(
             evidence=f"raw_broker_tags:{opening.id}:{closing.id}:opening_exposure",
         )
     ]
+    if document is not None:
+        verified = (
+            document.account_reference == identity[0]
+            and document.reporting_currency == currency
+            and all(
+                account.get("environment") == document.broker_environment for account in accounts
+            )
+            and document.period_start <= start
+            and document.period_end >= end
+        )
+        if verified:
+            for name in COMPONENTS:
+                if name == "cash_fx" and name not in document.complete_categories:
+                    continue
+                events = []
+                partial_interval = False
+                for event in document.events:
+                    if event.kind != name:
+                        continue
+                    if event.measurement_start is not None:
+                        if event.measurement_start < end and event.measurement_end > start:
+                            if event.measurement_start == start and event.measurement_end == end:
+                                events.append(event)
+                            else:
+                                partial_interval = True
+                    elif start < event.occurred_at <= end:
+                        events.append(event)
+                complete = (
+                    name in document.complete_categories
+                    and not partial_interval
+                    and all(event.conversion_quality == "ACTUAL" for event in events)
+                )
+                if name == "cash_fx":
+                    components = [component for component in components if component.name != name]
+                    evidence["cash_fx_method"] = "broker_statement_component"
+                components.append(
+                    ObservedComponent(
+                        name,
+                        sum(event.amount_aud for event in events) if complete else None,
+                        currency,
+                        evidence=f"statement:{document.checksum()}",
+                    )
+                )
     reconciliation = reconcile_nav_change(
         opening_nav=opening.equity,
         closing_nav=closing.equity,
@@ -138,6 +187,7 @@ async def nav_reconciliation_report(
     end: datetime,
     limit: int = 500,
     reporting_currency: str = "AUD",
+    evidence_checksum: str | None = None,
 ) -> dict[str, Any]:
     start, end = validate_bounds(start, end)
     if not 2 <= limit <= 5000:
@@ -154,8 +204,17 @@ async def nav_reconciliation_report(
     )
     truncated = len(rows) > limit
     rows = rows[:limit]
+    document, statement_quality = (None, {"status": "UNAVAILABLE", "reason": "no_intervals"})
+    if len(rows) >= 2:
+        document, statement_quality = await interval_statement(
+            session,
+            start=_utc(rows[0].as_of),
+            end=_utc(rows[-1].as_of),
+            as_of=datetime.now(UTC),
+            checksum=evidence_checksum,
+        )
     pairs = [
-        snapshot_pair_report(a, b, reporting_currency=reporting_currency)
+        snapshot_pair_report(a, b, reporting_currency=reporting_currency, document=document)
         for a, b in zip(rows[:-1], rows[1:], strict=True)
         if _utc(a.as_of) < _utc(b.as_of)
     ]
@@ -169,6 +228,7 @@ async def nav_reconciliation_report(
         "snapshot_count": len(rows),
         "truncated": truncated,
         "pairs": pairs,
+        "statement_evidence": statement_quality,
         "status": "INSUFFICIENT_DATA" if len(rows) < 2 else "EVIDENCE_REPORT",
         "duplicate_timestamp_count": sum(
             _utc(a.as_of) == _utc(b.as_of) for a, b in zip(rows[:-1], rows[1:], strict=True)

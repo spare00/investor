@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from dataclasses import asdict, is_dataclass, replace
 from datetime import UTC, datetime, timedelta
-from math import isfinite
+from math import isfinite, prod
 from typing import Any
 from uuid import uuid4
 
@@ -37,6 +37,7 @@ from app.performance.agent_eval import (
 )
 from app.performance.benchmarks import load_and_align
 from app.performance.calibration import calibration_gap, expected_calibration_error
+from app.performance.cashflow_returns import flow_adjusted_returns
 from app.performance.decision_eval import (
     DecisionAction,
     evaluate_decision,
@@ -44,6 +45,7 @@ from app.performance.decision_eval import (
     universe_horizon_for_plan,
 )
 from app.performance.drawdown import compute_drawdowns, current_drawdown, max_drawdown
+from app.performance.evidence_store import interval_statement
 from app.performance.execution_quality import compute_execution_quality
 from app.performance.fifo_ledger import books_from_ledger
 from app.performance.operational import aggregate_operational_kpis
@@ -66,7 +68,7 @@ from app.performance.risk import (
     tracking_error,
 )
 from app.performance.session_marks import completed_session_marks
-from app.performance.types import CALCULATION_VERSION, MetricResult, MetricStatus
+from app.performance.types import CALCULATION_VERSION, MetricResult, MetricStatus, metric_result
 from app.performance.valuation import build_portfolio_valuation, positions_from_snapshot_payload
 from app.performance.valuation_store import (
     CANONICAL_PORTFOLIO_ID,
@@ -133,6 +135,25 @@ def _annualization_guard(metric: MetricResult, metadata: dict[str, Any]) -> Metr
             status=MetricStatus.UNAVAILABLE,
             data_quality="missing_completed_sessions_inside_observed_span",
         )
+    return metric
+
+
+def _unitized_curve(
+    curve: list[tuple[datetime, float]], adjusted: Any
+) -> list[tuple[datetime, float]]:
+    if not adjusted:
+        return curve
+    unit = 100.0
+    result = [(curve[0][0], unit)]
+    for at, value in adjusted:
+        unit *= 1.0 + value
+        result.append((at, unit))
+    return result
+
+
+def _unverified_flow_metric(metric: MetricResult, reason: str) -> MetricResult:
+    if metric.status == MetricStatus.AVAILABLE:
+        return replace(metric, status=MetricStatus.UNRELIABLE, data_quality=reason)
     return metric
 
 
@@ -417,12 +438,36 @@ class PerformanceService:
         period_end: datetime,
         *,
         benchmark_name: str = "SPY",
+        evidence_checksum: str | None = None,
     ) -> dict[str, Any]:
         intraday_curve = await self._equity_curve(period_start, period_end)
         daily_series = self._completed_daily_series(intraday_curve)
         curve = daily_series["points"]
         rets = [r for _, r in daily_returns(curve)]
         port_daily = daily_returns(curve)
+        document, flow_quality = await self._statement_evidence(curve, checksum=evidence_checksum)
+        adjusted, flow_reason = flow_adjusted_returns(curve, document)
+        flow_quality["return_method"] = flow_reason
+        twr = (
+            time_weighted_return([value for _, value in adjusted])
+            if adjusted
+            else metric_result(
+                "time_weighted_return",
+                None,
+                status=MetricStatus.UNAVAILABLE,
+                method="exact_subperiod_chain_link",
+                data_quality=flow_reason,
+            )
+        )
+        if adjusted:
+            twr = replace(
+                twr,
+                method="exact_subperiod_chain_link",
+                period_start=curve[0][0],
+                period_end=curve[-1][0],
+                data_quality="statement_external_flow_coverage_verified",
+            )
+            port_daily = adjusted
         bench = await self._benchmark_alignment(
             benchmark_name,
             curve,
@@ -430,7 +475,9 @@ class PerformanceService:
         )
         aligned = bench["aligned_returns"] if bench else None
         out: dict[str, Any] = {
-            "time_weighted_return": time_weighted_return(rets),
+            "time_weighted_return": twr,
+            "unadjusted_nav_return": portfolio_absolute_return(curve),
+            "external_flow_adjustment": flow_quality,
             "observation_count": len(rets),
             "intraday_observation_count": len(intraday_curve),
             "series_frequency": "completed_market_sessions",
@@ -443,6 +490,12 @@ class PerformanceService:
                 daily_series["metadata"],
             )
             out["active_return"] = active_return(port_daily, aligned, benchmark_name=benchmark_name)
+            if adjusted is None:
+                for name in ("excess_return", "active_return"):
+                    if out[name].status == MetricStatus.AVAILABLE:
+                        out[name] = replace(
+                            out[name], status=MetricStatus.UNRELIABLE, data_quality=flow_reason
+                        )
         else:
             out["excess_return"] = None
             out["active_return"] = None
@@ -455,12 +508,20 @@ class PerformanceService:
         *,
         benchmark_name: str = "SPY",
         risk_free_rate: float = 0.0,
+        evidence_checksum: str | None = None,
     ) -> dict[str, Any]:
         intraday_curve = await self._equity_curve(period_start, period_end)
         daily_series = self._completed_daily_series(intraday_curve)
         curve = daily_series["points"]
         rets = [r for _, r in daily_returns(curve)]
-        dd = max_drawdown(curve)
+        document, flow_quality = await self._statement_evidence(curve, checksum=evidence_checksum)
+        adjusted, flow_reason = flow_adjusted_returns(curve, document)
+        flow_quality["return_method"] = flow_reason
+        if adjusted:
+            rets = [value for _, value in adjusted]
+        dd = max_drawdown(_unitized_curve(curve, adjusted))
+        if adjusted is None:
+            dd = _unverified_flow_metric(dd, flow_reason)
         bench = await self._benchmark_alignment(
             benchmark_name,
             curve,
@@ -478,6 +539,8 @@ class PerformanceService:
         )
         start_eq = curve[0][1] if curve else 0.0
         end_eq = curve[-1][1] if curve else 0.0
+        if adjusted:
+            end_eq = start_eq * prod(1.0 + value for _, value in adjusted)
         result = {
             "cagr": cagr(
                 start_eq, end_eq, years=years, period_start=observed_start, period_end=observed_end
@@ -493,6 +556,7 @@ class PerformanceService:
             ),
             "sortino": sortino_ratio(rets, risk_free_rate=risk_free_rate),
             "max_drawdown": dd,
+            "drawdown_basis": "UNITIZED_TWR" if adjusted else "UNADJUSTED_NAV",
             "intraday_max_drawdown": max_drawdown(intraday_curve),
             "series_frequency": "completed_market_sessions",
             "session_quality": daily_series["metadata"],
@@ -501,6 +565,7 @@ class PerformanceService:
             "observed_start": observed_start.isoformat() if observed_start else None,
             "observed_end": observed_end.isoformat() if observed_end else None,
             "benchmark_alignment": bench,
+            "external_flow_adjustment": flow_quality,
             "beta": beta(rets, b_rets, benchmark_name=benchmark_name) if b_rets else None,
             "alpha": alpha(
                 rets, b_rets, risk_free_rate=risk_free_rate, benchmark_name=benchmark_name
@@ -524,13 +589,39 @@ class PerformanceService:
         ):
             if isinstance(result.get(name), MetricResult):
                 result[name] = _annualization_guard(result[name], daily_series["metadata"])
+        if adjusted is None:
+            for name in (
+                "cagr",
+                "volatility",
+                "sharpe",
+                "sortino",
+                "beta",
+                "alpha",
+                "tracking_error",
+                "information_ratio",
+            ):
+                metric = result.get(name)
+                if isinstance(metric, MetricResult) and metric.status == MetricStatus.AVAILABLE:
+                    result[name] = replace(
+                        metric, status=MetricStatus.UNRELIABLE, data_quality=flow_reason
+                    )
         return result
 
-    async def drawdowns(self, period_start: datetime, period_end: datetime) -> dict[str, Any]:
+    async def drawdowns(
+        self, period_start: datetime, period_end: datetime, *, evidence_checksum: str | None = None
+    ) -> dict[str, Any]:
         intraday_curve = await self._equity_curve(period_start, period_end)
         daily_series = self._completed_daily_series(intraday_curve)
         curve = daily_series["points"]
-        periods = compute_drawdowns(curve)
+        document, flow_quality = await self._statement_evidence(curve, checksum=evidence_checksum)
+        adjusted, flow_reason = flow_adjusted_returns(curve, document)
+        performance_curve = _unitized_curve(curve, adjusted)
+        periods = compute_drawdowns(performance_curve)
+        daily_mdd = max_drawdown(performance_curve)
+        daily_current_dd = current_drawdown(performance_curve)
+        if adjusted is None:
+            daily_mdd = _unverified_flow_metric(daily_mdd, flow_reason)
+            daily_current_dd = _unverified_flow_metric(daily_current_dd, flow_reason)
         return {
             "periods": [
                 {
@@ -543,8 +634,10 @@ class PerformanceService:
                 }
                 for p in periods
             ],
-            "max_drawdown": max_drawdown(curve),
-            "current_drawdown": current_drawdown(curve),
+            "max_drawdown": daily_mdd,
+            "current_drawdown": daily_current_dd,
+            "drawdown_basis": "UNITIZED_TWR" if adjusted else "UNADJUSTED_NAV",
+            "external_flow_adjustment": flow_quality,
             "intraday_max_drawdown": max_drawdown(intraday_curve),
             "intraday_current_drawdown": current_drawdown(intraday_curve),
             "intraday_observation_count": len(intraday_curve),
@@ -564,6 +657,19 @@ class PerformanceService:
             now=datetime.now(UTC),
             venues=tuple(self.settings.enabled_venues),
             close_window=timedelta(minutes=self.settings.performance_close_window_minutes),
+        )
+
+    async def _statement_evidence(
+        self, curve: list[tuple[datetime, float]], *, checksum: str | None = None
+    ) -> tuple[Any, dict]:
+        if len(curve) < 2:
+            return None, {"status": "UNAVAILABLE", "reason": "fewer_than_two_valuations"}
+        return await interval_statement(
+            self.session,
+            start=_as_utc(curve[0][0]),
+            end=_as_utc(curve[-1][0]),
+            as_of=datetime.now(UTC),
+            checksum=checksum,
         )
 
     async def _benchmark_alignment(

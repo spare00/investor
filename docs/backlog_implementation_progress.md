@@ -76,3 +76,10 @@
 - 원본 통화·과거 환율·실제/추정 구분을 검증한다. 완전성이 선언되지 않은 거래 부재는 0으로 해석하지 않는다. 이 계약은 정규화 명세 수입이며 IBKR PDF/XML 자동 파서나 statement 진위 검증기가 아니다.
 - 입출금 직전 AUD NAV와 실제 환산액이 있으면 subperiod chain-link로 정확 TWR을 계산하는 순수 함수를 추가했다. coverage 부족·NAV 부족·추정 FX·모호한 동시 입출금은 미제공한다. 수수료를 broker NAV에서 재차감하지 않는다.
 - 관련 테스트 33개 통과. 0015/0016 실제 SQLite upgrade/downgrade 검증 포함. 운영 적용·statement 실제 수입·runtime return API 연결은 별도 단계다. 명세와 JSON schema는 `docs/accounting_evidence.md` 참조.
+
+## 후속 8 — 02·04의 runtime statement 연결 및 입출금 오인 방지
+
+- Runtime returns/risk/drawdowns/NAV 대사에 statement 증거를 연결했다. 원본 snapshot의 계좌·환경·AUD 통화, 조회 범위·available_at·정규화 checksum을 검증한다. 겹치는 명세는 자동 합산하지 않으며 `evidence_checksum`으로 선택할 수 있다.
+- coverage가 없으면 TWR은 미제공하고 미조정 NAV 변화를 별도 제공한다. 미조정 상대성과·위험값은 UNRELIABLE로 구분한다. 충분한 실제 증거가 있으면 subperiod TWR, 조정 성장률 CAGR, unitized 일별 MDD를 계산한다. broker NAV에서 비용을 재차감하지 않는다.
+- NAV 대사에는 disjoint 구성요소를 statement에서 공급할 수 있다. PnL/FX의 측정 시작·끝을 강제하고, 월간 합계를 분별/일별 구간에 배분하지 않는다. 완전한 증거를 갖춘 합성 사례에서 잔차 0/COMPLETE, 실제 자료 없는 경우 누락/INCOMPLETE를 검증했다.
+- 계산 버전 1.3.0. 입출금/회계/세션/대사/관측 기간 등 관련 테스트 138개 통과, 전체 lint/format 통과. 실제 statement 수입과 운영 적용은 대기이며 과거 성과 대사가 완료됐다고 주장하지 않는다.

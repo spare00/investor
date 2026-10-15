@@ -6,7 +6,7 @@ from dataclasses import dataclass
 from datetime import datetime
 from enum import StrEnum
 
-CALCULATION_VERSION = "1.2.0"
+CALCULATION_VERSION = "1.3.0"
 DEFAULT_MIN_OBS = 2
 ANNUALIZATION_FACTOR = 252.0
 

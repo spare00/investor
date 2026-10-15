@@ -11,10 +11,13 @@
         },
         "kind": {
           "enum": [
-            "external_flow",
+            "security_pnl",
+            "cash_fx",
+            "position_fx",
             "interest",
             "dividend",
             "commission",
+            "external_flow",
             "other_adjustment"
           ],
           "title": "Kind",
@@ -70,6 +73,32 @@
           ],
           "default": null,
           "title": "Nav Before Flow Aud"
+        },
+        "measurement_start": {
+          "anyOf": [
+            {
+              "format": "date-time",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Measurement Start"
+        },
+        "measurement_end": {
+          "anyOf": [
+            {
+              "format": "date-time",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Measurement End"
         }
       },
       "required": [
@@ -123,6 +152,11 @@
       "title": "Reporting Currency",
       "type": "string"
     },
+    "component_convention": {
+      "const": "DISJOINT_NAV_COMPONENTS",
+      "title": "Component Convention",
+      "type": "string"
+    },
     "period_start": {
       "format": "date-time",
       "title": "Period Start",
@@ -141,10 +175,13 @@
     "complete_categories": {
       "items": {
         "enum": [
-          "external_flow",
+          "security_pnl",
+          "cash_fx",
+          "position_fx",
           "interest",
           "dividend",
           "commission",
+          "external_flow",
           "other_adjustment"
         ],
         "type": "string"
@@ -168,6 +205,7 @@
     "account_reference",
     "broker_environment",
     "reporting_currency",
+    "component_convention",
     "period_start",
     "period_end",
     "available_at"

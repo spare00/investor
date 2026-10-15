@@ -25,6 +25,7 @@ def document(*, amount=100.0, before=110.0, complete=True, events=True):
             "account_reference": "acct_***1234",
             "broker_environment": "paper",
             "reporting_currency": "AUD",
+            "component_convention": "DISJOINT_NAV_COMPONENTS",
             "period_start": START,
             "period_end": END,
             "available_at": END,

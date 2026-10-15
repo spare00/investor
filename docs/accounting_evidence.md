@@ -10,8 +10,10 @@ SHA256, redacted `account_reference` (`acct_***1234`), `broker_environment`
 (`paper` or `live`), `reporting_currency: AUD`, offset-aware `period_start`,
 `period_end`, `available_at`, `complete_categories` and `events`.
 
-Coverage is declared separately for external_flow, interest, dividend,
-commission and other_adjustment. An empty event list only establishes zero for
+The required `component_convention` is `DISJOINT_NAV_COMPONENTS`: normalized
+components must not overlap or include costs a second time. Coverage is declared
+separately for external_flow, interest, dividend, commission, security_pnl,
+cash_fx, position_fx and other_adjustment. An empty event list only establishes zero for
 a category explicitly declared complete. The statement must be available after
 its coverage end, and events must fall inside that coverage. Original source
 and normalized manifest checksums are both retained. Imports are append-only
@@ -23,6 +25,9 @@ original `currency`, `fx_to_aud`, historical `fx_as_of`, `fx_source` and
 `conversion_quality` (`ACTUAL` or `ESTIMATED`). A cost/cash outflow is negative.
 AUD conversion must be 1; future-dated rates and nonfinite values are rejected.
 Current application FX configuration is never substituted for historical rates.
+PnL/FX components require `measurement_start` and `measurement_end` (the latter
+must equal `occurred_at`). Period aggregates of any kind cannot be smeared over
+shorter NAV intervals; only exactly matched measurement intervals are used.
 
 Exact TWR additionally needs `nav_before_flow_aud` for each external cash flow.
 The calculation chains pre-flow subperiod returns and restarts with the NAV
@@ -48,6 +53,12 @@ PYTHONPATH=. .venv/bin/python scripts/import_accounting_evidence.py --input norm
 
 Migration `0016_accounting_evidence` must be applied first. No import or
 migration is automatically run. The JSON schema is at
-`docs/schemas/accounting_evidence.schema.json`. `cashflow_returns.py` is the
-pure calculation boundary; runtime report integration is tracked separately in
-the implementation progress document.
+`docs/schemas/accounting_evidence.schema.json`. `cashflow_returns.py` is the pure calculation boundary. Runtime returns/risk/
+drawdown/NAV reconciliation resolve a matching AUD account and environment,
+check availability and normalized checksum, and require one unambiguous covering
+statement. Use the optional `evidence_checksum` query argument to select among
+overlapping statements. Exact TWR is unavailable without external-flow coverage;
+raw NAV return remains a separate diagnostic. Risk/relative metrics computed
+without verified flows are flagged UNRELIABLE. Daily drawdown uses a TWR-unitized
+series when evidence permits; raw intraday NAV drawdown remains a distinct
+sampled account-value diagnostic.

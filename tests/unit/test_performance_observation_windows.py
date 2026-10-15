@@ -16,6 +16,9 @@ def service_with_curve(curve: list[tuple[datetime, float]]) -> PerformanceServic
     svc = PerformanceService(AsyncMock(spec=AsyncSession), settings=Settings(app_env="test"))
     svc._equity_curve = AsyncMock(return_value=curve)
     svc._benchmark_alignment = AsyncMock(return_value=None)
+    svc._statement_evidence = AsyncMock(
+        return_value=(None, {"status": "UNAVAILABLE", "reason": "external_flow_coverage_missing"})
+    )
     return svc
 
 

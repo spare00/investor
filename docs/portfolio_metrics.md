@@ -22,6 +22,12 @@ Benchmark levels must exist on every portfolio endpoint date, including the open
 
 Unique key: `(portfolio_id, as_of, valuation_kind)`.
 
+## Cash-flow evidence in runtime reports
+
+The returns, risk, drawdown and NAV reconciliation endpoints resolve one covering statement with a matching redacted account, paper/live environment and AUD base currency. Available-at timestamps and normalized checksums are verified; conflicting coverage is unavailable unless `evidence_checksum` explicitly selects one record. Without verified external-flow coverage, `time_weighted_return` is unavailable and `unadjusted_nav_return` is reported separately. Relative/risk metrics based on those unadjusted observations are flagged `UNRELIABLE`, not verified investment performance.
+
+With pre-flow NAV and actual historical conversion evidence, daily returns use exact subperiod TWR, CAGR uses that adjusted growth, and daily drawdowns use a unitized TWR curve. Intraday NAV drawdown remains a raw sampled account-value diagnostic. Statement components must declare `DISJOINT_NAV_COMPONENTS`; period PnL/FX needs explicit measurement bounds and cannot be assigned to shorter intervals. See `accounting_evidence.md` for the import contract. Calculation version: 1.3.0.
+
 ## Current behavior
 
 - `GET /performance/portfolio` and the performance equity curve prefer canonical `PortfolioValuationRecord` rows
