@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import math
+import sys
 from typing import Any
 
 from sqlalchemy import select
@@ -12,12 +14,15 @@ from app.intraday.pnl import FillRecord
 from app.models import Execution, Order
 
 _FEE_KEYS = ("fee", "fees", "commission")
+# TWS writes ``DBL_MAX`` into unset numeric fields; it passes isfinite.
+_UNSET_DOUBLE = sys.float_info.max
 
 
 def fee_from_payload(raw: dict[str, Any] | None) -> float | None:
     """Return a recorded commission, or None when the fill did not carry one.
 
-    A stored 0 is a known zero. A missing key is not.
+    A stored 0 is a known zero. A missing key is not, and neither is inf, NaN
+    nor an IBKR UNSET_DOUBLE sentinel.
     """
     payload = raw if isinstance(raw, dict) else {}
     for key in _FEE_KEYS:
@@ -27,13 +32,33 @@ def fee_from_payload(raw: dict[str, Any] | None) -> float | None:
             value = float(payload[key])
         except (TypeError, ValueError):
             return None
-        if value < 0 or value != value:
+        if value < 0 or not math.isfinite(value) or abs(value) >= _UNSET_DOUBLE:
             return None
         return value
     report = payload.get("commissionReport")
     if isinstance(report, dict) and report.get("commission") is not None:
         return fee_from_payload({"commission": report.get("commission")})
     return None
+
+
+def fee_in_asset_currency(raw: dict[str, Any] | None, asset_currency: str) -> float | None:
+    """Commission usable against the asset amount, else None (unavailable).
+
+    A fee billed in another currency cannot be subtracted from a price in the
+    asset currency without a real FX rate, and we hold none here. The same
+    applies when the asset currency is unknown: the pair cannot be checked, so
+    the fee is reported as unavailable rather than silently mis-netted.
+    """
+    payload = raw if isinstance(raw, dict) else {}
+    fee = fee_from_payload(payload)
+    if fee is None:
+        return None
+    fee_ccy = str(payload.get("commission_currency") or "").strip().upper()
+    if not fee_ccy:
+        return fee
+    if fee_ccy != str(asset_currency or "").strip().upper():
+        return None
+    return fee
 
 
 def fill_from_execution(execution: Execution, order: Order | None) -> FillRecord | None:
@@ -73,7 +98,7 @@ def fill_from_execution(execution: Execution, order: Order | None) -> FillRecord
         currency=currency,
         exchange=exchange,
         account=account,
-        fee=fee_from_payload(exec_raw),
+        fee=fee_in_asset_currency(exec_raw, currency),
         fill_id=str(execution.id),
     )
 

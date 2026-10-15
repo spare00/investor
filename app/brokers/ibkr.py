@@ -7,6 +7,8 @@ Passwords stay in Gateway — this process only uses host/port/clientId/account.
 from __future__ import annotations
 
 import asyncio
+import math
+import sys
 from datetime import UTC, datetime
 from typing import Any
 
@@ -30,6 +32,30 @@ _TERMINAL = frozenset(
         "Rejected",
     }
 )
+
+
+# TWS sends ``DBL_MAX`` for "field not set"; it is finite, so isfinite is not enough.
+UNSET_DOUBLE = sys.float_info.max
+
+
+def finite_or_none(value: Any) -> float | None:
+    """Finite broker number, or None for missing / inf / NaN / IBKR UNSET_DOUBLE."""
+    try:
+        number = float(value)
+    except (TypeError, ValueError):
+        return None
+    if not math.isfinite(number) or abs(number) >= UNSET_DOUBLE:
+        return None
+    return number
+
+
+def _execution_time(value: Any) -> str | None:
+    """Keep the broker's own execution instant; never fall back to 'now'."""
+    if isinstance(value, datetime):
+        stamped = value if value.tzinfo is not None else value.replace(tzinfo=UTC)
+        return stamped.astimezone(UTC).isoformat()
+    text = str(value or "").strip()
+    return text or None
 
 
 def _map_status(raw: str | None) -> OrderStatus:
@@ -235,42 +261,89 @@ class IbkrBroker:
         au = uses_marketable_limit(request.venue, primary) or currency == "AUD"
         contract.exchange = primary or ("ASX" if au else "SMART")
 
+    def _contract_identity(self, contract: Any) -> dict[str, Any]:
+        """Asset currency / exchange / venue — kept apart from commission currency."""
+        currency = str(getattr(contract, "currency", "") or "").strip().upper() or None
+        exchange = (
+            str(
+                getattr(contract, "primaryExchange", None)
+                or getattr(contract, "exchange", None)
+                or ""
+            )
+            .strip()
+            .upper()
+            or None
+        )
+        symbol = getattr(contract, "symbol", None)
+        venue: str | None = None
+        if symbol:
+            try:
+                venue = venue_for_symbol(
+                    str(symbol),
+                    self.settings,
+                    exchange=exchange,
+                    currency=currency,
+                ).value
+            except Exception:  # noqa: BLE001 - venue mapping must never block a poll
+                venue = None
+        return {"currency": currency, "exchange": exchange, "venue": venue}
+
+    def _fill_rows(self, trade: Any, identity: dict[str, Any]) -> list[dict[str, Any]]:
+        """One row per broker execution, with its own id, instant and commission.
+
+        ``commissionReport.currency`` is the *commission* currency and frequently
+        differs from the contract currency; they are reported separately so a fee
+        is never netted against an amount in another currency.
+        """
+        rows: list[dict[str, Any]] = []
+        for fill in list(getattr(trade, "fills", None) or []):
+            execution = getattr(fill, "execution", None)
+            report = getattr(fill, "commissionReport", None)
+            side_code = str(getattr(execution, "side", "") or "").strip().upper()
+            rows.append(
+                {
+                    "execution_id": getattr(execution, "execId", None),
+                    "qty": finite_or_none(getattr(execution, "shares", None)),
+                    "price": finite_or_none(getattr(execution, "price", None)),
+                    "executed_at": _execution_time(getattr(execution, "time", None)),
+                    "currency": identity["currency"],
+                    "exchange": str(getattr(execution, "exchange", "") or "").strip().upper()
+                    or identity["exchange"],
+                    "venue": identity["venue"],
+                    "account": str(getattr(execution, "acctNumber", "") or "").strip() or None,
+                    "side": {"BOT": "buy", "SLD": "sell"}.get(side_code),
+                    "commission": finite_or_none(getattr(report, "commission", None)),
+                    "commission_currency": str(getattr(report, "currency", "") or "")
+                    .strip()
+                    .upper()
+                    or None,
+                }
+            )
+        return rows
+
     def _trade_to_result(self, trade: Any) -> OrderResult:
         status = trade.orderStatus
-        filled = float(status.filled or 0)
-        avg = float(status.avgFillPrice or 0) or None
+        filled = finite_or_none(status.filled) or 0.0
+        avg = finite_or_none(status.avgFillPrice) or None
         order_id = status.orderId or getattr(trade.order, "orderId", 0) or 0
         perm_id = getattr(status, "permId", None) or getattr(trade.order, "permId", None)
         broker_id = str(perm_id or order_id)
         order = getattr(trade, "order", None)
         contract = getattr(trade, "contract", None)
         action = str(getattr(order, "action", "") or "BUY")
-        qty = float(getattr(order, "totalQuantity", 0) or 0)
+        qty = finite_or_none(getattr(order, "totalQuantity", None)) or 0.0
         otype = str(getattr(order, "orderType", "") or "MKT")
         from app.brokers.venue_orders import is_sane_equity_price
 
-        raw_lmt = float(getattr(order, "lmtPrice", 0) or 0)
-        fills: list[dict[str, object]] = []
-        for fill in list(getattr(trade, "fills", None) or []):
-            execution = getattr(fill, "execution", None)
-            report = getattr(fill, "commissionReport", None)
-            commission = getattr(report, "commission", None)
-            fills.append(
-                {
-                    "execution_id": getattr(execution, "execId", None),
-                    "qty": getattr(execution, "shares", None),
-                    "price": getattr(execution, "price", None),
-                    "executed_at": str(getattr(execution, "time", "") or ""),
-                    "currency": getattr(report, "currency", None),
-                    "commission": commission,
-                }
-            )
-        raw = {
+        raw_lmt = finite_or_none(getattr(order, "lmtPrice", None)) or 0.0
+        identity = self._contract_identity(contract)
+        fills = self._fill_rows(trade, identity)
+        raw: dict[str, Any] = {
             "order_id": order_id,
             "perm_id": perm_id,
             "status": status.status,
             "filled": filled,
-            "remaining": float(status.remaining or 0),
+            "remaining": finite_or_none(status.remaining) or 0.0,
             "avg_fill_price": avg,
             "why_held": getattr(status, "whyHeld", "") or "",
             "order_ref": getattr(order, "orderRef", "") or "",
@@ -279,16 +352,21 @@ class IbkrBroker:
             "qty": qty,
             "order_type": canonical_order_type(otype),
             "limit_price": raw_lmt if is_sane_equity_price(raw_lmt) else None,
+            "currency": identity["currency"],
+            "exchange": identity["exchange"],
+            "venue": identity["venue"],
+            "con_id": int(getattr(contract, "conId", 0) or 0) or None,
             "fills": fills,
         }
-        commissions: list[float] = []
-        for item in fills:
-            try:
-                commissions.append(float(item["commission"]))
-            except (KeyError, TypeError, ValueError):
-                pass
-        if fills and len(commissions) == len(fills):
-            raw["commission"] = sum(float(value) for value in commissions)
+        if fills:
+            # Per-fill commissions are persisted per execution. Publishing an
+            # aggregate as well would be counted twice downstream, so it stays
+            # out of the fee keys and is exposed only as a diagnostic total.
+            known = [row["commission"] for row in fills if row["commission"] is not None]
+            raw["commission_source"] = "per_fill"
+            raw["fills_commission_total"] = (
+                sum(float(value) for value in known) if len(known) == len(fills) else None
+            )
         return OrderResult(
             broker_order_id=broker_id,
             status=_map_status(str(status.status)),
@@ -392,10 +470,7 @@ class IbkrBroker:
         # Attach resolved conId so callers can persist broker identity.
         raw = dict(result.raw or {})
         raw["con_id"] = int(getattr(contract, "conId", 0) or 0) or None
-        raw["currency"] = getattr(contract, "currency", None)
-        raw["exchange"] = getattr(contract, "primaryExchange", None) or getattr(
-            contract, "exchange", None
-        )
+        raw.update(self._contract_identity(contract))
         result.raw = raw
         logger.info(
             "ibkr_order_submitted",
