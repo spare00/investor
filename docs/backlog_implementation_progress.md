@@ -127,3 +127,9 @@
 - cloud 오류는 AgentExecutionError로 차단하며 규칙 fallback을 호출하지 않는다. local의 명시적 규칙 경로만 fallback-rules로 표시한다. 중립 SIDEWAYS/STEADY의 0.50은 `rule: base=0.50` 휴리스틱이며 보정 확률이 아니다. 문턱이나 매매 승인 정책은 변경하지 않았다.
 - 오프라인 workflow 테스트는 명시적으로 local runtime과 broker/automation 비활성 상태를 선택한다. cloud guard 테스트는 cloud를 유지한다. 기존 실패하던 workflow/agent 사례를 포함해 관련 69개 테스트가 통과했다.
 - scheduler의 자동 fake 선택 및 운영 API의 fake 요청 경로는 별도 점검이 남아 있다. 이번 변경은 cloud에 규칙 거래를 허용하거나 운영 배포한 것이 아니다.
+
+## 후속 15 — 32의 NAV/native-price 그래프 의미 구분
+
+- 대시보드 그래프 제목·범례·접근성 문구·hover를 미조정 NAV/native-price 진단으로 표시했다. NAV의 입출금 영향, ETF 가격의 AUD FX·배당 재투자 제외, 각 첫 유효 관측을 기준으로 정규화한다는 점을 화면에 명시한다. 검증된 상대성과와 혼동하지 않도록 설명을 추가했다.
+- 누락된 null 가격을 JavaScript Number(null)이 0으로 바꾸던 표시 오류를 수정했다. 공백은 선을 끊고 미제공으로 유지한다. hover에도 임의의 달러 통화 표기를 붙이지 않는다.
+- dashboard/equity-chart 테스트 8개, 추출된 전체 JavaScript 문법 검사, 실제 그래프 함수의 null·0·첫 관측 기준 검사를 통과했다. 세 비교 포트폴리오·신뢰도·설정의 전체 화면 통합은 남아 있어 32는 부분이다.

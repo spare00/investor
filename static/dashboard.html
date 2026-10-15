@@ -1272,7 +1272,7 @@
     <div id="panel-performance" class="tab-panel">
       <section class="full">
         <div class="chart-head">
-          <h2>Equity</h2>
+          <h2>NAV &amp; native-price diagnostic</h2>
           <div class="chart-periods" id="equityPeriods">
             <button type="button" data-equity-period="1w" onclick="setEquityPeriod('1w')">1W</button>
             <button type="button" data-equity-period="1m" onclick="setEquityPeriod('1m')">1M</button>
@@ -3883,10 +3883,11 @@
 
     function equityQuote(point, key) {
       if (key !== "equity") {
-        const px = Number(point[`${key}_px`]);
+        const rawPrice = point[`${key}_px`];
+        const px = rawPrice == null ? NaN : Number(rawPrice);
         if (Number.isFinite(px)) return px;
       }
-      const level = Number(point[key]);
+      const level = point[key] == null ? NaN : Number(point[key]);
       return Number.isFinite(level) ? level : null;
     }
 
@@ -3931,20 +3932,21 @@
         if (row && row.symbol) benchByName[row.symbol] = row;
       });
       const legend = [
-        `<span><i style="background:${accountColor}"></i>Account${pctTxt}</span>`,
+        `<span><i style="background:${accountColor}"></i>Unadjusted NAV${pctTxt}</span>`,
         ...EQUITY_BENCHMARKS.map((series) => {
           const row = benchByName[series.name];
           const bp = row ? Number(row.change_pct) * 100 : null;
           const label = bp == null || !Number.isFinite(bp)
-            ? series.name
-            : `${series.name} ${bp >= 0 ? "+" : ""}${bp.toFixed(2)}%`;
+            ? `${series.name} native price`
+            : `${series.name} native price ${bp >= 0 ? "+" : ""}${bp.toFixed(2)}%`;
           return `<span><i style="background:${series.color}"></i>${esc(label)}</span>`;
         }),
       ].join("");
       meta.innerHTML = pts.length
         ? `<span style="color:${accountColor}">${esc(pct == null ? "—" : equitySignedPct(pct))}</span>
            · ${esc(fmtMoney(endEq))} now
-           · lines are percent from the start of this window
+           · each line starts at its first available observation
+           <div class="muted">NAV includes external cash flows. ETF lines are native-currency prices, excluding AUD FX and reinvested distributions. These lines do not measure relative investment performance; verified AUD total-return metrics appear below.</div>
            · ${esc(src)}
            <div class="chart-legend">${legend}</div>`
         : "No equity history in this window.";
@@ -4005,7 +4007,7 @@
         const label = fmtBne(pts[i].t, { dateOnly });
         return `<text x="${xAt(i).toFixed(1)}" y="${h - 8}" text-anchor="${i === 0 ? "start" : (i === pts.length - 1 ? "end" : "middle")}" fill="var(--muted)" font-size="11" font-family="IBM Plex Mono, monospace">${esc(label)}</text>`;
       }).join("");
-      host.innerHTML = `<svg viewBox="0 0 ${w} ${h}" role="img" aria-label="Percent change versus QQQ, SPY, and IWM over ${esc(equityChartPeriod)}">
+      host.innerHTML = `<svg viewBox="0 0 ${w} ${h}" role="img" aria-label="Unadjusted NAV and native ETF price diagnostic over ${esc(equityChartPeriod)}">
         ${yLabels.join("")}
         ${zeroLine}
         <path d="${area}" fill="${accountColor}" opacity="0.12"></path>
@@ -4053,12 +4055,13 @@
         dot.setAttribute("visibility", "visible");
         const lines = [
           `${fmtBne(pts[best].t)}`,
-          `Account ${fmtMoney(pts[best].equity)} ${equitySignedPct(accountRet[best])}`,
+          `Unadjusted NAV ${fmtMoney(pts[best].equity)} ${equitySignedPct(accountRet[best])}`,
         ];
         EQUITY_BENCHMARKS.forEach((series) => {
-          const quote = Number(pts[best][`${series.key}_px`]);
+          const rawQuote = pts[best][`${series.key}_px`];
+          const quote = rawQuote == null ? NaN : Number(rawQuote);
           const ret = equitySignedPct(benchRet[series.key][best]);
-          if (Number.isFinite(quote)) lines.push(`${series.name} $${quote.toFixed(2)} ${ret}`);
+          if (Number.isFinite(quote)) lines.push(`${series.name} native ${quote.toFixed(2)} ${ret}`);
           else if (ret) lines.push(`${series.name} ${ret}`);
         });
         label.textContent = "";
