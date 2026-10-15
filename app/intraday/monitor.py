@@ -29,6 +29,29 @@ RECONCILIATION_REQUIRED = "RECONCILIATION_REQUIRED"
 EMERGENCY_ACTION_REQUIRED = "EMERGENCY_ACTION_REQUIRED"
 
 
+def known_book(value: Any) -> str | None:
+    """Normalised horizon name the policy table knows, else None."""
+    from app.universe.horizons import UniverseHorizon
+
+    try:
+        return UniverseHorizon(str(value or "").strip().lower()).value
+    except ValueError:
+        return None
+
+
+def recorded_horizon(lifecycle: PositionLifecycle) -> str | None:
+    """The book this row is already assigned to, or None if never assigned.
+
+    Today's watchlist is deliberately not consulted. It is re-ranked every
+    session, so reading it for a live row turned a recorded day trade into a
+    medium one on the next broker sync and disarmed its armed time-stop.
+    """
+    policy = lifecycle.exit_policy
+    if not isinstance(policy, dict):
+        return None
+    return known_book(policy.get("horizon"))
+
+
 def flatten_on_max_holding(lifecycle: PositionLifecycle) -> bool:
     """Scalp/day time-stops flatten. Short/medium overnight books review instead."""
     hz = str((lifecycle.exit_policy or {}).get("horizon") or "").lower()
@@ -413,23 +436,50 @@ class PositionMonitor:
             await self._attach_entry_attribution(existing)
             self._freeze_entry_trial(existing)
             await self._open_method_trial(existing, captured_at_open=False)
-            # Live exit policy follows the current watchlist. The frozen trial above does not.
-            holding = await self._default_max_holding(symbol)
-            overnight = await self._overnight_allowed(symbol)
-            hz = await self._watchlist_horizon(symbol)
-            existing.overnight_allowed = overnight
-            if holding is not None:
-                existing.max_holding_minutes = holding
+            # A live row keeps the book it is already recorded under. This
+            # used to re-read the current watchlist on every sync, so a
+            # recorded day position became medium overnight and its armed
+            # time-stop stopped flattening. Only a row that never carried an
+            # assignment is initialised here, from the frozen entry record
+            # first and today's watchlist only as a last resort.
             policy = dict(existing.exit_policy or {})
             if stop_price is not None:
-                policy["stop_loss"] = stop_price
+                policy["stop_loss"] = existing.stop_price
+            assigned = recorded_horizon(existing)
+            hz = assigned or await self._live_horizon(existing)
             if hz:
-                from app.universe.horizons import closing_policy_for_horizon
+                from app.universe.horizons import (
+                    closing_policy_for_horizon,
+                    overnight_allowed_for_horizon,
+                    policy_for,
+                )
 
                 policy["horizon"] = hz
-                policy["overnight_allowed"] = overnight
-                policy["closing_policy"] = closing_policy_for_horizon(hz)
-                existing.closing_policy = str(policy["closing_policy"])
+                if assigned is None:
+                    # First assignment carries the book's own defaults with it.
+                    existing.overnight_allowed = (
+                        bool(policy["overnight_allowed"])
+                        if policy.get("overnight_allowed") is not None
+                        else overnight_allowed_for_horizon(hz)
+                    )
+                    existing.closing_policy = (
+                        str(policy["closing_policy"])
+                        if policy.get("closing_policy")
+                        else closing_policy_for_horizon(hz)
+                    )
+                    policy["overnight_allowed"] = bool(existing.overnight_allowed)
+                    policy["closing_policy"] = str(existing.closing_policy)
+                if existing.max_holding_minutes is None:
+                    try:
+                        existing.max_holding_minutes = (
+                            int(policy_for(hz).max_holding_minutes or 0) or None
+                        )
+                    except ValueError:
+                        pass
+                if policy.get("overnight_allowed") is None:
+                    policy["overnight_allowed"] = bool(existing.overnight_allowed)
+                if not policy.get("closing_policy") and existing.closing_policy:
+                    policy["closing_policy"] = str(existing.closing_policy)
             existing.exit_policy = policy
             if existing.stop_price is None:
                 await self.stamp_horizon_stop_if_missing(existing)
@@ -622,7 +672,7 @@ class PositionMonitor:
             return None
         from app.universe.book_strategy import horizon_for_symbol, playbook_take_profit
 
-        hz = await self._watchlist_horizon(lifecycle.symbol) or horizon_for_symbol(lifecycle.symbol)
+        hz = await self._live_horizon(lifecycle) or horizon_for_symbol(lifecycle.symbol)
         tp = playbook_take_profit(entry=ref, horizon=hz)
         if tp is None:
             return None
@@ -751,7 +801,7 @@ class PositionMonitor:
         from app.universe.book_strategy import horizon_for_symbol
         from app.universe.horizons import policy_for, suggested_long_stop
 
-        hz = await self._watchlist_horizon(lifecycle.symbol) or horizon_for_symbol(lifecycle.symbol)
+        hz = await self._live_horizon(lifecycle) or horizon_for_symbol(lifecycle.symbol)
         try:
             pol = policy_for(hz)
         except ValueError:
@@ -784,6 +834,22 @@ class PositionMonitor:
             return None
         atr = float(row.atr_14)
         return atr if atr > 0 else None
+
+    async def _live_horizon(self, lifecycle: PositionLifecycle) -> str | None:
+        """Book that governs this open row's exits.
+
+        Order of trust: the assignment the row already carries, then the
+        frozen entry record, and only then today's watchlist for a row that
+        has never been assigned. The live assignment comes first so an
+        explicit exit-policy edit is not reverted by old entry provenance.
+        """
+        from app.performance.entry_provenance import frozen_horizon
+
+        return (
+            recorded_horizon(lifecycle)
+            or known_book(frozen_horizon(lifecycle))
+            or known_book(await self._watchlist_horizon(lifecycle.symbol))
+        )
 
     async def _watchlist_horizon(self, symbol: str) -> str | None:
         from app.models import WatchlistSymbol

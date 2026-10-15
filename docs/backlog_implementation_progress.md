@@ -113,3 +113,10 @@
 - 세 비교의 동일 기간 AUD 총수익 자료와 실제 현금 이자 지수를 요구하며 미제공 자료를 보간/0으로 대체하지 않는다. 진단 모델은 미래 closing 비중을 소급 사용하지 않고 source snapshot ID를 보존한다. 미확정 FX·차입/short 비용·불완전 잔고·NAV 불일치면 미제공이다.
 - `/performance/comparison-portfolios`로 규칙·원본 checksum·계좌/세션 신뢰도와 각 결과를 제공한다. 실제 종목 성과 복제가 아닌 venue별 index proxy라는 한계를 명시했다.
 - 관련 테스트 113개와 전체 lint/format 통과. 실제 자료 공급과 UI 반영은 남아 있어 06의 운영 완료를 뜻하지 않는다. 계약은 `docs/comparison_portfolios.md`.
+
+## 후속 13 — 11·28의 broker sync 재분류 결함 수정
+
+- 현재 watchlist가 바뀌어도 보유 포지션의 유효한 저장 horizon, 명시 보유 시간·overnight·closing 제약을 broker sync가 덮어쓰지 않게 했다. 미배정만 동결 entry 근거/현재 watchlist로 초기화하며, 이때도 명시된 exit-policy 제약은 보존한다.
+- 누락된 보호 stop/target의 기본값도 현재 watchlist가 아닌 해당 live position의 저장 book을 기준으로 선택한다. 실제 기존 stop은 움직이지 않는다. incoming stop을 적용하지 않은 경우 저장 policy가 적용됐다고 잘못 기록하던 부분도 실제 stop과 일치시켰다.
+- Claude `claude/backlog-11-preserve-live-horizon` 구현 검토 및 Codex 보완. 관련 테스트 87 통과/1 skip, 전체 lint/format 통과. 변경 전 실패하던 `test_max_holding_submits_when_armed`가 실제 코드 수정으로 통과했다. day/60분 포지션이 medium으로 바뀌어 시간 청산이 무력화되던 사례를 회귀로 고정했다.
+- 기존 포지션과 다른 horizon의 추가 진입, 당시 버전별 신호 배정 및 공급 재현 등 11·12의 남은 범위는 계속 점검한다. 운영 배포나 기존 보유분의 소급 재분류는 하지 않았다.
