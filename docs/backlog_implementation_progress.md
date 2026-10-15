@@ -106,3 +106,10 @@
 - 관련 테스트 88개와 전체 lint/format 통과. 실패한 pipeline에서 초기 관측만 남고 downstream이 만들어지지 않는 사례, 일부 후보가 통과해도 batch가 거절되어 실제 반환 intent 0인 사례를 검증했다.
 - 아직 upstream screener 전체 모집단, broker ack와 개별 fill 단계가 남아 10은 부분이다. 상세 범위는 `docs/entry_funnel.md`. 주문·위험 승인 정책은 변경하지 않았다.
 - 전체 단위 회귀 확인(소켓 테스트 파일 제외): 856 통과/16 실패/2 skip. 실패 ID는 앞서 변경 전에도 재현한 16개와 동일하다. 해당 기존 실패도 fallback/보유 규칙 점검 단계에서 해소할 대상으로 유지한다.
+
+## 후속 12 — 06의 세 비교 포트폴리오 정의와 API
+
+- 현금 대안(AUD_CASH), 사전 정의 80/20 모델(SPY/QQQ/VAS/IOZ 각 20% + 현금 20%), 직전 endpoint의 실제 US/AU/현금 비중을 반영한 진단 모델을 추가했다. policy version `comparison_policy_v1`, 비교 endpoint마다 다음 구간용 재균형, 비용 0 가정을 명시한다. 실제 운용/주문 정책을 바꾸지 않는다.
+- 세 비교의 동일 기간 AUD 총수익 자료와 실제 현금 이자 지수를 요구하며 미제공 자료를 보간/0으로 대체하지 않는다. 진단 모델은 미래 closing 비중을 소급 사용하지 않고 source snapshot ID를 보존한다. 미확정 FX·차입/short 비용·불완전 잔고·NAV 불일치면 미제공이다.
+- `/performance/comparison-portfolios`로 규칙·원본 checksum·계좌/세션 신뢰도와 각 결과를 제공한다. 실제 종목 성과 복제가 아닌 venue별 index proxy라는 한계를 명시했다.
+- 관련 테스트 113개와 전체 lint/format 통과. 실제 자료 공급과 UI 반영은 남아 있어 06의 운영 완료를 뜻하지 않는다. 계약은 `docs/comparison_portfolios.md`.

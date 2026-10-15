@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from collections import Counter
 from dataclasses import asdict, is_dataclass, replace
 from datetime import UTC, datetime, timedelta
 from math import prod
@@ -679,6 +680,77 @@ class PerformanceService:
             as_of=datetime.now(UTC),
             checksum=checksum,
         )
+
+    async def comparison_portfolios(
+        self, period_start: datetime, period_end: datetime
+    ) -> dict[str, Any]:
+        from app.performance.policy_comparisons import POLICY_WEIGHTS, three_comparisons
+        from app.performance.reaggregation import validate_bounds
+        from app.performance.snapshot_allocation import snapshot_index_weights
+
+        period_start, period_end = validate_bounds(period_start, period_end)
+        series = self._completed_daily_series(await self._equity_curve(period_start, period_end))
+        curve, quality = series["points"], series["metadata"]
+        dates = [row["session_date"] for row in quality["sessions"]]
+        document, account_quality = await self._statement_evidence(curve)
+        levels, sources = {}, {}
+        if account_quality.get("reporting_currency") == "AUD":
+            for symbol in POLICY_WEIGHTS:
+                aligned = await self._benchmark_alignment(symbol, curve, session_dates=dates)
+                if aligned is not None:
+                    levels[symbol] = {
+                        at.date().isoformat(): value for at, value in aligned["series"]
+                    }
+                    sources[symbol] = {
+                        key: aligned[key]
+                        for key in ("provider_sources", "point_checksums", "source_document_sha256")
+                    }
+        snapshots = []
+        if curve:
+            snapshots = list(
+                (
+                    await self.session.execute(
+                        select(PortfolioSnapshot).where(
+                            PortfolioSnapshot.as_of.in_([at for at, _ in curve])
+                        )
+                    )
+                ).scalars()
+            )
+        by_time = {_as_utc(row.as_of): row for row in snapshots}
+        time_counts = Counter(_as_utc(row.as_of) for row in snapshots)
+        duplicate_times = {at for at, count in time_counts.items() if count > 1}
+        weights, weight_quality = {}, {}
+        for label, (at, _) in zip(dates, curve, strict=True):
+            if _as_utc(at) in duplicate_times:
+                weight_quality[label] = {
+                    "status": "UNAVAILABLE",
+                    "reason": "ambiguous_snapshot_timestamp",
+                }
+                continue
+            row = by_time.get(_as_utc(at))
+            if row is not None:
+                actual, evidence = snapshot_index_weights(row)
+                weight_quality[label] = evidence
+                if (
+                    actual is not None
+                    and account_quality.get("account_reference")
+                    and account_quality.get("broker_environment")
+                ):
+                    weights[label] = actual
+        result = three_comparisons(dates, levels, actual_weights=weights)
+        adjusted, reason = flow_adjusted_returns(curve, document)
+        result.update(
+            session_quality=quality,
+            account_quality=account_quality,
+            benchmark_sources=sources,
+            actual_weight_evidence=weight_quality,
+            account_time_weighted_return=(
+                time_weighted_return([r for _, r in adjusted]) if adjusted else None
+            ),
+            account_return_unavailable_reason=None if adjusted else reason,
+            calculation_version=CALCULATION_VERSION,
+        )
+        return result
 
     async def _benchmark_alignment(
         self,

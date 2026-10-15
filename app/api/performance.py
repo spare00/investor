@@ -179,6 +179,19 @@ async def performance_entry_funnel(
         raise HTTPException(status_code=400, detail=str(exc)) from exc
 
 
+@router.get("/performance/comparison-portfolios")
+async def performance_comparison_portfolios(
+    period_start: datetime | None = None,
+    period_end: datetime | None = None,
+    session: AsyncSession = Depends(get_db_session),
+) -> dict[str, Any]:
+    start, end = _period(period_start, period_end)
+    try:
+        return await _svc(session).comparison_portfolios(start, end)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+
 @router.get("/performance/feedback")
 async def performance_feedback(session: AsyncSession = Depends(get_db_session)) -> dict[str, Any]:
     """Strategy scoreboard and execution breaks. Does not change the playbook."""
