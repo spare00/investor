@@ -35,6 +35,7 @@ from app.performance.agent_eval import (
 )
 from app.performance.benchmarks import load_and_align
 from app.performance.calibration import calibration_gap, expected_calibration_error
+from app.performance.daily_marks import completed_daily_marks
 from app.performance.decision_eval import (
     DecisionAction,
     evaluate_decision,
@@ -404,7 +405,8 @@ class PerformanceService:
         *,
         benchmark_name: str = "SPY",
     ) -> dict[str, Any]:
-        curve = await self._equity_curve(period_start, period_end)
+        intraday_curve = await self._equity_curve(period_start, period_end)
+        curve = self._completed_daily_curve(intraday_curve)
         rets = [r for _, r in daily_returns(curve)]
         port_daily = daily_returns(curve)
         bench = load_and_align(benchmark_name, curve)
@@ -412,6 +414,8 @@ class PerformanceService:
         out: dict[str, Any] = {
             "time_weighted_return": time_weighted_return(rets),
             "observation_count": len(rets),
+            "intraday_observation_count": len(intraday_curve),
+            "series_frequency": "completed_local_daily",
         }
         if aligned:
             out["excess_return"] = excess_return(port_daily, aligned, benchmark_name=benchmark_name)
@@ -429,7 +433,7 @@ class PerformanceService:
         benchmark_name: str = "SPY",
         risk_free_rate: float = 0.0,
     ) -> dict[str, Any]:
-        curve = await self._equity_curve(period_start, period_end)
+        curve = self._completed_daily_curve(await self._equity_curve(period_start, period_end))
         rets = [r for _, r in daily_returns(curve)]
         dd = max_drawdown(curve)
         bench = load_and_align(benchmark_name, curve)
@@ -469,7 +473,7 @@ class PerformanceService:
         }
 
     async def drawdowns(self, period_start: datetime, period_end: datetime) -> dict[str, Any]:
-        curve = await self._equity_curve(period_start, period_end)
+        curve = self._completed_daily_curve(await self._equity_curve(period_start, period_end))
         periods = compute_drawdowns(curve)
         return {
             "periods": [
@@ -485,7 +489,15 @@ class PerformanceService:
             ],
             "max_drawdown": max_drawdown(curve),
             "current_drawdown": current_drawdown(curve),
+            "series_frequency": "completed_local_daily",
         }
+
+    def _completed_daily_curve(self, curve: list[tuple[datetime, float]]) -> list[tuple[datetime, float]]:
+        return completed_daily_marks(
+            curve,
+            timezone_name=self.settings.operator_timezone or "Australia/Brisbane",
+            now=datetime.now(UTC),
+        )
 
     async def trade_metrics(self, period_start: datetime, period_end: datetime) -> dict[str, Any]:
         from app.models import WatchlistSymbol

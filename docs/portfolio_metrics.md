@@ -8,6 +8,8 @@ Fields include cash, long/short market value, gross/net exposure, equity, buying
 
 Raw broker cash evidence is stored separately in `account_currency_balance_snapshots`: account reference, currency, source tag, raw value, broker timestamp (when supplied), collection timestamp, and the source portfolio snapshot. Actual `CashBalance` currency rows—including negative balances—are preserved. A `TotalCashValue` row is recorded only as an explicitly flagged aggregate fallback when the broker did not supply currency rows.
 
+Performance returns, risk metrics, and drawdowns use the final mark of each completed operator-local day. Intraday observations remain available to the equity chart and are reported separately; the current local day is excluded from daily metrics until a session-close policy verifies it.
+
 Unique key: `(portfolio_id, as_of, valuation_kind)`.
 
 ## Current behavior
