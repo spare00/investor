@@ -3,7 +3,7 @@
 원본: `docs/improvement_backlog_2026-10-15.md` (로컬 분석 문서로 gitignore 대상). 이 파일은 코드와 함께 보존하는 진행 기록이다.
 
 
-현재 구현 기준: `29bbef9` (2026-10-16 Brisbane). 구현과 배포·실데이터·전진 검증을 구분한다. 마지막 전체 unit 회귀는 소켓 제외 1,072 통과/2 skip이다. 계산 버전은 1.5.0이다. 아래 표의 격리 worktree 산출물은 메인 통합·전체 회귀 전까지 구현 근거로 간주하지 않는다.
+현재 구현 기준: `d3a6a13` (2026-10-16 Brisbane). 구현과 배포·실데이터·전진 검증을 구분한다. 마지막 전체 unit 회귀는 소켓 제외 1,072 통과/2 skip이다. 계산 버전은 1.5.0이다. 아래 표의 격리 worktree 산출물은 메인 통합·전체 회귀 전까지 구현 근거로 간주하지 않는다.
 
 | ID | 현재 상태 | 구현 근거 / 남은 완료 조건 |
 |---|---|---|
@@ -19,7 +19,7 @@
 | 10 | 부분 | `f556fe4`, `989af5f` 실제 pipeline/validator와 broker ack·명시적 execution별 영속 관측. upstream screener 전체 모집단, 제출 실패 전 broker 결과와 aggregate-only poller detail은 남음. |
 | 11 | 부분 | `fabedee` watchlist 변경 시 live horizon/exit 제약 유지. 서로 다른 horizon 추가 진입 및 전체 경로/당시 버전 대조 남음. |
 | 12 | 부분 | 읽기 전용 `/performance/sleeve-supply`가 네 sleeve의 후보 부재·data 결손·분류 오류·조건 미충족을 재현 가능한 관측으로 구분. 현재 watchlist/mark와 LLM 이후 gate의 과거 완전 재현은 남음. |
-| 13 | 부분 | 앱 시작 identity를 향후 SystemEvent/health에 기록하도록 구현. 실제 배포/OS process 시작과 과거 9/23·10/7 cohort 원인 재현은 미확정. |
+| 13 | 부분 | 앱 시작 identity를 SystemEvent/health에 기록. 2026-10-16 paper API 재기동·`/health` 실제 확인은 완료했지만 실제 배포/OS process 시작의 독립 증명과 과거 9/23·10/7 cohort 원인 재현은 미확정. |
 | 14 | 부분 | `8ff33b6` 빈 LLM 응답 차단, cloud fail-closed/local 규칙 경계·0.50 휴리스틱 재현. 운영 fake 선택 경로 점검 남음. |
 | 15 | 부분 | 읽기 전용 `/performance/cash-sleeve-targets`가 현금/슬리브 목표 편차·미달 금액·관측 기간·원인·예외·알림 후보를 반환. UI·실제 운영 자료 검증 및 alert delivery는 남음. |
 | 16 | 부분 | `533b4a5` fresh AUD inventory의 시간가중 gross/cash·관측 최대·자료 coverage API. 신규 위험·체결 금액·UI 남음. |
@@ -209,3 +209,10 @@
 - `/execution/au-order-path`는 기간 내 저장된 AU 주문·체결·broker event·position lifecycle만 조회해 contract 식별, routing/exchange·currency, final order form, broker 결과와 보호주문 상태의 증거를 단계별로 표시한다. 관측되지 않은 항목은 성공으로 추정하지 않고 `UNOBSERVED`/unknown으로 유지한다.
 - Claude Code 격리 worktree 산출물을 검토·통합했다. 전용·API·인접 실행 경로 97개와 Ruff를 통과했고, 전체 unit 회귀는 1,072 passed, 2 skipped였다.
 - 이 진단은 broker 호출·주문·정책·보호주문을 변경하지 않는다. 실제 배포 이력, IBKR 권한/계약 qualification, 실제 거절 및 보호 상태의 운영 증거는 별도로 수집·대조해야 한다.
+
+## 후속 25 — 최신 실행 확인과 다음 재개 지점
+
+- 최신 메인 `d3a6a13`에서 API를 재기동해 `/health`가 `ok`, `trading_mode=paper`, `live_trading_allowed=false`, IBKR gateway reachable을 반환하는 것을 확인했다. startup identity는 checkout SHA와 deployment/OS-start 관측 한계를 계속 분리해 표시한다.
+- 실제 HTTP smoke test에서 `/execution/au-order-path`와 `/performance/sleeve-supply`는 정상 JSON을 반환했다. `/performance/cash-sleeve-targets`는 `UNAVAILABLE/no_verified_fresh_inventory`를 반환했다. 이는 현금/슬리브를 0으로 추정하지 않고, 최신 검증 inventory가 없음을 명시하는 기대 동작이다.
+- 다음 구현 재개 대상은 18이다. 격리 worktree `/Users/brkim/git/.claude-bridge-ddd376fa2e2a`의 `tests/unit/test_broker_reconciliation_monitor.py::test_a_changed_finding_is_recorded_as_a_new_diagnostic`가 현재 29 passed/1 failed다. 동일 finding의 status가 `MISMATCH`에서 `RECONCILED`로 바뀌면 immutable 새 diagnostic을 남기고, 완전히 같은 반복만 멱등 무시하도록 `broker_reconciliation` persistence를 수정한다. 수정 뒤 전용 pytest·Ruff, 관련 reconciliation/API 테스트, 전체 unit 회귀를 실행한 뒤에만 메인 통합한다.
+- Claude 재위임은 bridge 코드 자체가 아니라 간헐적인 `oauth2.googleapis.com` DNS `ENOTFOUND`에 막힐 수 있다. bridge는 `1b1a30d`까지 prompt delimiter·Bash allowlist·worktree `.venv`·절대 venv test command 정규화를 갖췄다. DNS가 정상화되면 위 P1-18의 좁은 regression-fix 작업부터 재개한다.
