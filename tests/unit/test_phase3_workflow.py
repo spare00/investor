@@ -57,6 +57,26 @@ def _reset(monkeypatch: pytest.MonkeyPatch) -> None:
     clear_settings_cache()
 
 
+@pytest.fixture
+def offline_local_runtime(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Opt a test into the local runtime so ``fake_llm=True`` lands on rules.
+
+    ``fake_llm=True`` builds ``FakeLLMProvider({})``; an empty JSON object is a
+    dead model, so the agents fall back to the deterministic Python brain —
+    which is a local-runtime-only path. The repo conftest defaults to cloud,
+    where an empty reply must fail closed instead. Only tests that actually run
+    the agent pipeline request this; the cloud scheduling/guard tests in this
+    module keep the cloud default. Broker and execution flags stay off.
+    """
+    monkeypatch.setenv("LLM_RUNTIME", "local")
+    monkeypatch.setenv("LLM_BASE_URL", "http://127.0.0.1:11434/v1")
+    monkeypatch.setenv("ENABLE_BROKER_ORDERS", "false")
+    monkeypatch.setenv("ENABLE_AUTOMATED_EXECUTION", "false")
+    clear_settings_cache()
+    yield
+    clear_settings_cache()
+
+
 def test_illegal_transition_blocked() -> None:
     with pytest.raises(ValueError, match="illegal_transition"):
         assert_transition_allowed(
@@ -246,7 +266,9 @@ async def test_run_analysis_rejects_fixtures_when_execution_armed(
 
 
 @pytest.mark.asyncio
-async def test_full_flow_with_fake_analysis(session: AsyncSession) -> None:
+async def test_full_flow_with_fake_analysis(
+    session: AsyncSession, offline_local_runtime: None
+) -> None:
     svc = DailyWorkflowService(session, settings=get_settings())
     await svc.prepare(session_date="2026-08-03")
     analysis = await svc.run_analysis(session_date="2026-08-03", fake_llm=True)
@@ -270,7 +292,9 @@ async def test_full_flow_with_fake_analysis(session: AsyncSession) -> None:
 
 
 @pytest.mark.asyncio
-async def test_evaluate_intraday_skips_after_closing(session: AsyncSession) -> None:
+async def test_evaluate_intraday_skips_after_closing(
+    session: AsyncSession, offline_local_runtime: None
+) -> None:
     svc = DailyWorkflowService(session, settings=get_settings())
     await svc.prepare(session_date="2026-08-03")
     await svc.run_analysis(session_date="2026-08-03", fake_llm=True)
@@ -322,7 +346,7 @@ async def test_lease_heartbeat_owner_mismatch(session: AsyncSession) -> None:
 
 
 @pytest.mark.asyncio
-async def test_revalidation_hard_veto(session: AsyncSession) -> None:
+async def test_revalidation_hard_veto(session: AsyncSession, offline_local_runtime: None) -> None:
     svc = DailyWorkflowService(session, settings=get_settings())
     await svc.prepare(session_date="2026-08-03")
     await svc.run_analysis(session_date="2026-08-03", fake_llm=True)
@@ -332,7 +356,9 @@ async def test_revalidation_hard_veto(session: AsyncSession) -> None:
 
 
 @pytest.mark.asyncio
-async def test_revalidation_stale_triggers_reanalysis(session: AsyncSession) -> None:
+async def test_revalidation_stale_triggers_reanalysis(
+    session: AsyncSession, offline_local_runtime: None
+) -> None:
     svc = DailyWorkflowService(session, settings=get_settings())
     await svc.prepare(session_date="2026-08-04")
     await svc.run_analysis(session_date="2026-08-04", fake_llm=True)
@@ -354,6 +380,7 @@ async def test_revalidation_stale_triggers_reanalysis(session: AsyncSession) -> 
 @pytest.mark.asyncio
 async def test_revalidation_market_events_do_not_stick_session(
     session: AsyncSession,
+    offline_local_runtime: None,
 ) -> None:
     svc = DailyWorkflowService(session, settings=get_settings())
     await svc.prepare(session_date="2026-08-04")
@@ -384,7 +411,9 @@ async def test_revalidation_market_events_do_not_stick_session(
 
 
 @pytest.mark.asyncio
-async def test_catch_up_enters_intraday_after_open(session: AsyncSession) -> None:
+async def test_catch_up_enters_intraday_after_open(
+    session: AsyncSession, offline_local_runtime: None
+) -> None:
     svc = DailyWorkflowService(session, settings=get_settings())
     await svc.prepare(session_date="2026-08-04")
     await svc.run_analysis(session_date="2026-08-04", fake_llm=True)
@@ -396,7 +425,9 @@ async def test_catch_up_enters_intraday_after_open(session: AsyncSession) -> Non
 
 
 @pytest.mark.asyncio
-async def test_catch_up_marks_planned_premarket_jobs_completed(session: AsyncSession) -> None:
+async def test_catch_up_marks_planned_premarket_jobs_completed(
+    session: AsyncSession, offline_local_runtime: None
+) -> None:
     from sqlalchemy import select
 
     from app.models import ScheduledJobRecord
@@ -432,7 +463,9 @@ async def test_catch_up_marks_planned_premarket_jobs_completed(session: AsyncSes
 
 
 @pytest.mark.asyncio
-async def test_catch_up_ignores_cooldown_once_tape_is_live(session: AsyncSession) -> None:
+async def test_catch_up_ignores_cooldown_once_tape_is_live(
+    session: AsyncSession, offline_local_runtime: None
+) -> None:
     svc = DailyWorkflowService(session, settings=get_settings())
     await svc.prepare(session_date="2026-08-04")
     run = await svc.get_current("2026-08-04")
@@ -472,6 +505,7 @@ async def test_catch_up_enters_intraday_when_analysis_fails_after_open(
 @pytest.mark.asyncio
 async def test_evaluate_intraday_does_not_skip_when_stuck_in_premarket(
     session: AsyncSession,
+    offline_local_runtime: None,
 ) -> None:
     svc = DailyWorkflowService(session, settings=get_settings())
     await svc.prepare(session_date="2026-08-04")

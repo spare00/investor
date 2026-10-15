@@ -9,6 +9,7 @@ import pytest
 import pytest_asyncio
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker, create_async_engine
 
+from app.core.config import clear_settings_cache
 from app.core.database import Base
 from app.decision.workflow import WorkflowService
 from app.execution.safety_controls import trading_controls
@@ -26,6 +27,25 @@ async def session() -> AsyncSession:
     async with factory() as sess:
         yield sess
     await engine.dispose()
+
+
+@pytest.fixture(autouse=True)
+def _offline_local_runtime(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Every test here drives the committee with ``StubLLMClient({})``.
+
+    An empty reply is a dead model, not an answer, so the agents land on the
+    deterministic Python rules — and rules only run on the local runtime. The
+    repo-wide conftest defaults to cloud (where an empty reply must fail
+    closed), so these offline-rules tests opt in explicitly. Broker and
+    automated-execution flags stay off; only the LLM runtime changes.
+    """
+    monkeypatch.setenv("LLM_RUNTIME", "local")
+    monkeypatch.setenv("LLM_BASE_URL", "http://127.0.0.1:11434/v1")
+    monkeypatch.setenv("ENABLE_BROKER_ORDERS", "false")
+    monkeypatch.setenv("ENABLE_AUTOMATED_EXECUTION", "false")
+    clear_settings_cache()
+    yield
+    clear_settings_cache()
 
 
 @pytest.fixture(autouse=True)

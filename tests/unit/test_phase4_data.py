@@ -48,6 +48,25 @@ def _env(monkeypatch: pytest.MonkeyPatch) -> None:
     reset_breakers()
 
 
+@pytest.fixture
+def offline_local_runtime(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Opt a test into the local runtime so ``fake_llm=True`` lands on rules.
+
+    ``fake_llm=True`` feeds the committee an empty JSON object. That is a dead
+    model, not an answer, so the agents use the deterministic Python brain —
+    a local-runtime-only path. The repo conftest defaults to cloud, where an
+    empty reply must fail closed. Only the two pipeline tests below need this;
+    the data-layer tests keep the cloud default. Broker/execution stay off.
+    """
+    monkeypatch.setenv("LLM_RUNTIME", "local")
+    monkeypatch.setenv("LLM_BASE_URL", "http://127.0.0.1:11434/v1")
+    monkeypatch.setenv("ENABLE_BROKER_ORDERS", "false")
+    monkeypatch.setenv("ENABLE_AUTOMATED_EXECUTION", "false")
+    clear_settings_cache()
+    yield
+    clear_settings_cache()
+
+
 def test_redact_secrets() -> None:
     assert redact_secrets({"api_key": "secret", "ok": 1})["api_key"] == "***REDACTED***"
 
@@ -141,7 +160,9 @@ async def test_retry_timeout(monkeypatch: pytest.MonkeyPatch) -> None:
 
 
 @pytest.mark.asyncio
-async def test_workflow_analysis_uses_pipeline(session: AsyncSession) -> None:
+async def test_workflow_analysis_uses_pipeline(
+    session: AsyncSession, offline_local_runtime: None
+) -> None:
     from app.workflow.daily import DailyWorkflowService
 
     svc = DailyWorkflowService(session, settings=get_settings())
@@ -153,7 +174,9 @@ async def test_workflow_analysis_uses_pipeline(session: AsyncSession) -> None:
 
 
 @pytest.mark.asyncio
-async def test_revalidation_material_conflict(session: AsyncSession) -> None:
+async def test_revalidation_material_conflict(
+    session: AsyncSession, offline_local_runtime: None
+) -> None:
     from app.workflow.daily import DailyWorkflowService
 
     svc = DailyWorkflowService(session, settings=get_settings())

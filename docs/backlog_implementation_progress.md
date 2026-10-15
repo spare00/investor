@@ -120,3 +120,10 @@
 - 누락된 보호 stop/target의 기본값도 현재 watchlist가 아닌 해당 live position의 저장 book을 기준으로 선택한다. 실제 기존 stop은 움직이지 않는다. incoming stop을 적용하지 않은 경우 저장 policy가 적용됐다고 잘못 기록하던 부분도 실제 stop과 일치시켰다.
 - Claude `claude/backlog-11-preserve-live-horizon` 구현 검토 및 Codex 보완. 관련 테스트 87 통과/1 skip, 전체 lint/format 통과. 변경 전 실패하던 `test_max_holding_submits_when_armed`가 실제 코드 수정으로 통과했다. day/60분 포지션이 medium으로 바뀌어 시간 청산이 무력화되던 사례를 회귀로 고정했다.
 - 기존 포지션과 다른 horizon의 추가 진입, 당시 버전별 신호 배정 및 공급 재현 등 11·12의 남은 범위는 계속 점검한다. 운영 배포나 기존 보유분의 소급 재분류는 하지 않았다.
+
+## 후속 14 — 14의 빈 응답 차단 및 fallback 경계 검증
+
+- Claude `claude/backlog-14-fallback-contract` 결과를 검토·통합했다. 원본 LLM 응답 `{}`를 schema 기본값 보충 전에 거부하여, 분석 없는 응답이 정상 committee 판단으로 기록되지 않게 했다.
+- cloud 오류는 AgentExecutionError로 차단하며 규칙 fallback을 호출하지 않는다. local의 명시적 규칙 경로만 fallback-rules로 표시한다. 중립 SIDEWAYS/STEADY의 0.50은 `rule: base=0.50` 휴리스틱이며 보정 확률이 아니다. 문턱이나 매매 승인 정책은 변경하지 않았다.
+- 오프라인 workflow 테스트는 명시적으로 local runtime과 broker/automation 비활성 상태를 선택한다. cloud guard 테스트는 cloud를 유지한다. 기존 실패하던 workflow/agent 사례를 포함해 관련 69개 테스트가 통과했다.
+- scheduler의 자동 fake 선택 및 운영 API의 fake 요청 경로는 별도 점검이 남아 있다. 이번 변경은 cloud에 규칙 거래를 허용하거나 운영 배포한 것이 아니다.

@@ -167,6 +167,13 @@ class BaseAgent[InputT: BaseModel, OutputT: BaseModel](ABC):
             data = json.loads(response.content)
             if not isinstance(data, dict):
                 raise ValueError("LLM content must be a JSON object")
+            if not data:
+                # A bare {} carries no analysis. sanitize_for_model would fill the
+                # schema defaults and the object would validate, so a dead model
+                # would be recorded as a successful committee call. Fail here and
+                # let run() decide: local may use the Python rules brain, cloud
+                # must fail closed.
+                raise ValueError("LLM returned an empty JSON object")
             model = self.output_model()
             data = sanitize_for_model(data, model)
             latency_ms = (time.perf_counter() - started) * 1000.0
