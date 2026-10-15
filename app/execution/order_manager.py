@@ -18,7 +18,7 @@ from app.core.logging import get_logger
 from app.execution.safety_controls import TradingControls, trading_controls
 from app.execution.validation import ExecutionValidationResult, ValidatedOrderIntent
 from app.market.venues import resolve_venue
-from app.models import Order
+from app.models import Execution, Order
 from app.storage.repositories import SystemEventRepository
 
 logger = get_logger(__name__)
@@ -427,6 +427,7 @@ class OrderManager:
 
         if result.status == OrderStatus.FILLED:
             await self._record_broker_fills(row, result, event_ts=result.submitted_at)
+        await self._record_broker_funnel(row, result)
         await self.session.flush()
         logger.info(
             "order_submitted",
@@ -465,6 +466,82 @@ class OrderManager:
         if fills["explicit"]:
             return
         await record_aggregate_fill(self.session, row, result, event_ts=event_ts)
+
+    async def _record_broker_funnel(self, row: Order, result: Any) -> None:
+        """Persist observed broker acknowledgement and explicit executions.
+
+        Observation errors never affect the already-completed broker action.
+        """
+        from app.observability import entry_funnel as funnel
+        from app.observability.entry_funnel_store import record_funnel_events
+
+        submitted = getattr(result, "submitted_at", None)
+        source = (
+            funnel.OBSERVED_FROM_BROKER_SUBMIT
+            if getattr(submitted, "tzinfo", None) is not None
+            else funnel.OBSERVED_LOCALLY
+        )
+        ctx = funnel.funnel_context(
+            run_ref=row.decision_id,
+            settings=self.settings,
+            venue=(row.raw_payload or {}).get("venue"),
+        )
+        status = str(getattr(getattr(result, "status", None), "value", "unknown") or "unknown")
+        events = [
+            funnel.broker_ack_event(
+                ctx,
+                order_id=row.id,
+                broker_order_id=row.broker_order_id,
+                outcome=status,
+                status=funnel.STATUS_PASS if status not in {"rejected", "unknown"} else funnel.STATUS_DROP,
+                reason="broker_reported_order_status",
+                symbol=row.symbol,
+                observed_at=submitted if source != funnel.OBSERVED_LOCALLY else None,
+                observed_at_source=source,
+            )
+        ]
+        executions = list(
+            (
+                await self.session.execute(select(Execution).where(Execution.order_id == row.id))
+            ).scalars()
+        )
+        explicit = [
+            item
+            for item in executions
+            if isinstance(item.raw_payload, dict)
+            and item.raw_payload.get("fill_source") == "broker_execution"
+            and item.broker_execution_id
+        ]
+        if explicit:
+            events.extend(
+                funnel.broker_execution_event(
+                    ctx,
+                    order_id=row.id,
+                    broker_order_id=row.broker_order_id,
+                    execution_id=item.broker_execution_id,
+                    symbol=row.symbol,
+                    executed_at=item.executed_at,
+                )
+                for item in explicit
+            )
+        elif status == "filled":
+            events.append(
+                funnel.unobserved_execution_detail(
+                    ctx,
+                    order_id=row.id,
+                    broker_order_id=row.broker_order_id,
+                    outcome="aggregate" if executions else "missing",
+                    reason=(
+                        funnel.REASON_EXECUTION_AGGREGATE_ONLY
+                        if executions
+                        else funnel.REASON_EXECUTION_UNAVAILABLE
+                    ),
+                    symbol=row.symbol,
+                    observed_at=submitted if source != funnel.OBSERVED_LOCALLY else None,
+                    observed_at_source=source,
+                )
+            )
+        await record_funnel_events(self.session, logger, events)
 
     async def cancel_order(self, order_id: UUID) -> Order:
         result = await self.session.execute(select(Order).where(Order.id == order_id))
@@ -564,6 +641,7 @@ class OrderManager:
                 updated += 1
                 if br.status == OrderStatus.FILLED:
                     await self._record_broker_fills(row, br, event_ts=br.submitted_at)
+                await self._record_broker_funnel(row, br)
         await self.session.flush()
         logger.info(
             "orders_synced_from_broker",

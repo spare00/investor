@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from collections import Counter
+from collections.abc import Callable, Iterable
 from datetime import datetime
 from typing import Any
 from uuid import UUID
@@ -11,6 +12,12 @@ from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.models import SystemEvent
+from app.observability.entry_funnel import (
+    STAGE_BROKER_ACK,
+    STAGE_BROKER_EXECUTION,
+    FunnelEvent,
+    emit,
+)
 
 
 async def persist_funnel_events(session: AsyncSession, events: list[dict]) -> int:
@@ -40,6 +47,32 @@ async def persist_funnel_events(session: AsyncSession, events: list[dict]) -> in
         )
     await session.flush()
     return len(by_id) - len(existing)
+
+
+async def record_funnel_events(
+    session: AsyncSession, logger: Any, build: Callable[[], Iterable[FunnelEvent]]
+) -> int:
+    """Log and persist observations from inside a live trading path.
+
+    Trading paths call this while holding the only session that matters, so
+    it never raises: an observation that cannot be written is a lost record,
+    not a reason to lose the order. The events are *built* here rather than
+    passed in so that a builder which refuses to make a dishonest record
+    (missing order linkage, a broker instant that was never sent) also
+    cannot take the order down with it. The write is idempotent, so a
+    retried path re-records nothing.
+    """
+    try:
+        records = emit(logger, build())
+        if not records:
+            return 0
+        return await persist_funnel_events(session, [event.as_dict() for event in records])
+    except Exception as exc:  # noqa: BLE001 - observability must not fail a trade path
+        try:
+            logger.warning("entry_funnel_record_failed", error=str(exc)[:200])
+        except Exception:  # noqa: BLE001
+            pass
+        return 0
 
 
 async def funnel_report(
@@ -72,6 +105,9 @@ async def funnel_report(
     counts = Counter()
     declared_counts = Counter()
     versions = set()
+    execution_ids: set[str] = set()
+    acknowledged_orders: set[str] = set()
+    aggregate_fallbacks = 0
     for row in rows:
         event = row.context
         key = (
@@ -83,11 +119,22 @@ async def funnel_report(
             event.get("config_hash"),
             event.get("session_date"),
             event.get("venue"),
+            event.get("observed_at_source"),
         )
         counts[key] += 1
         if event.get("count") is not None:
             declared_counts[key] += int(event["count"])
         versions.add((event.get("code_sha"), event.get("config_hash")))
+        stage = event.get("stage")
+        if stage == STAGE_BROKER_ACK and event.get("order_id"):
+            acknowledged_orders.add(str(event["order_id"]))
+        elif stage == STAGE_BROKER_EXECUTION:
+            if event.get("execution_id"):
+                execution_ids.add(f"{event.get('order_id')}:{event['execution_id']}")
+            else:
+                # No execution id means no execution-level detail was observed;
+                # an order-level aggregate is never counted as a broker execution.
+                aggregate_fallbacks += 1
     return {
         "period_start": start.isoformat(),
         "period_end": end.isoformat(),
@@ -105,15 +152,23 @@ async def funnel_report(
                 "config_hash": key[5],
                 "session_date": key[6],
                 "venue": key[7],
+                "observed_at_source": key[8],
                 "declared_population_sum": declared_counts.get(key),
             }
             for key, count in counts.items()
         ],
         "events": [row.context for row in rows],
-        "coverage": "observed_pipeline_and_validator_stages",
+        "coverage": "observed_pipeline_validator_broker_ack_and_broker_execution_stages",
+        # Derived from the same bounded row set as `groups`; under truncation
+        # these are partial counts, not a complete execution census.
+        "broker_observations": {
+            "acknowledged_orders": len(acknowledged_orders),
+            "explicit_broker_executions": len(execution_ids),
+            "execution_detail_unobserved_events": aggregate_fallbacks,
+        },
         "not_yet_instrumented": [
-            "upstream_screener_population",
-            "broker_acknowledgements",
-            "fills",
+            *["upstream_screener_population"],
+            *([] if acknowledged_orders else ["broker_acknowledgements"]),
+            *([] if execution_ids else ["fills"]),
         ],
     }

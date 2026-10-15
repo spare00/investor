@@ -15,9 +15,12 @@ from app.brokers.factory import get_broker
 from app.brokers.models import InternalOrderState, assert_order_transition
 from app.brokers.venue_orders import is_sane_equity_price
 from app.core.config import Settings, get_settings
+from app.core.logging import get_logger
 from app.execution.order_manager import WORKING_ORDER_STATUSES
 from app.intraday.events import IntradayEventBus
 from app.models import BrokerOrderEvent, Execution, Order
+
+logger = get_logger(__name__)
 
 _STATUS_MAP = {
     "new": InternalOrderState.ACCEPTED,
@@ -526,6 +529,58 @@ class BrokerUpdateProcessor:
             },
         )
 
+    async def _record_broker_funnel(self, row: Order, remote: Any) -> None:
+        """Record only the broker facts this polling path actually observed."""
+        from app.observability import entry_funnel as funnel
+        from app.observability.entry_funnel_store import record_funnel_events
+
+        stamped = getattr(remote, "submitted_at", None)
+        source = (
+            funnel.OBSERVED_FROM_BROKER_SUBMIT
+            if getattr(stamped, "tzinfo", None) is not None
+            else funnel.OBSERVED_LOCALLY
+        )
+        ctx = funnel.funnel_context(
+            run_ref=row.decision_id,
+            settings=self.settings,
+            venue=(row.raw_payload or {}).get("venue"),
+        )
+        status = str(getattr(getattr(remote, "status", None), "value", "unknown") or "unknown")
+        events = [
+            funnel.broker_ack_event(
+                ctx,
+                order_id=row.id,
+                broker_order_id=row.broker_order_id,
+                outcome=status,
+                status=funnel.STATUS_PASS if status not in {"rejected", "unknown"} else funnel.STATUS_DROP,
+                reason="broker_polled_order_status",
+                symbol=row.symbol,
+                observed_at=stamped if source != funnel.OBSERVED_LOCALLY else None,
+                observed_at_source=source,
+            )
+        ]
+        executions = list(
+            (await self.session.execute(select(Execution).where(Execution.order_id == row.id))).scalars()
+        )
+        explicit = [
+            item for item in executions
+            if isinstance(item.raw_payload, dict)
+            and item.raw_payload.get("fill_source") == _EXPLICIT_SOURCE
+            and item.broker_execution_id
+        ]
+        events.extend(
+            funnel.broker_execution_event(
+                ctx,
+                order_id=row.id,
+                broker_order_id=row.broker_order_id,
+                execution_id=item.broker_execution_id,
+                symbol=row.symbol,
+                executed_at=item.executed_at,
+            )
+            for item in explicit
+        )
+        await record_funnel_events(self.session, logger, events)
+
     async def apply_remote_status(self, row: Order, raw_status: str, remote: Any) -> str:
         mapped = _STATUS_MAP.get(raw_status.lower(), InternalOrderState.UNKNOWN)
         # Already in sync — no BrokerOrderEvent / bus write amp. The broker can
@@ -539,10 +594,12 @@ class BrokerUpdateProcessor:
                 return "reconciliation"
             if carried["inserted"] or carried["fees_updated"]:
                 await self.session.flush()
+                await self._record_broker_funnel(row, remote)
                 await self._publish_fill_progress(row, mapped, carried)
                 return "fills_updated"
             if carried["unknown"]:
                 await self.session.flush()
+            await self._record_broker_funnel(row, remote)
             return "unchanged"
 
         event_ts = getattr(remote, "submitted_at", None) or datetime.now(UTC)
@@ -582,6 +639,7 @@ class BrokerUpdateProcessor:
         if mapped == InternalOrderState.FILLED and not carried["explicit"]:
             await self._record_aggregate_fill(row, remote, event_ts=event_ts)
         await self.session.flush()
+        await self._record_broker_funnel(row, remote)
         etype = "ORDER_FILLED" if mapped == InternalOrderState.FILLED else "BROKER_ORDER_UPDATE"
         if mapped == InternalOrderState.PARTIALLY_FILLED:
             etype = "ORDER_PARTIALLY_FILLED"
