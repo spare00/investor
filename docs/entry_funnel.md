@@ -25,6 +25,50 @@ records idempotently. Entry workflows, daily workflows, intraday agents and the
 analysis API supply the sink. Diagnostic CLI-only runs log observations without
 a persistent sink.
 
+## Broker stages
+
+Two stages follow the validator: `broker_ack`, the broker's own answer about a
+submitted order, and `broker_execution`, the individual executions the broker
+reported for it. Three code paths can observe the same broker fact — order
+submission, the order-manager status sync and the intraday poller — so both
+stages are keyed by the fact rather than by the observation:
+
+- a `broker_ack` event id is derived from the local order id plus the broker's
+  outcome token, so one order plus one outcome is one record whichever path
+  saw it first. A rejected or unknown outcome is a DROP; any other reported
+  status is a PASS. An order that moves through several broker statuses has
+  one row per distinct outcome, so acknowledgement rows are not a count of
+  acknowledged orders.
+- a `broker_execution` event id is derived from the local order id plus the
+  broker's execution id, so re-submission, a status sync and repeated polls of
+  the same order add no rows. Events are only written for executions actually
+  persisted from the broker's per-execution detail.
+- quantity, price and commission are not copied into funnel events. They live
+  in `executions` and keep one source of truth there.
+- the write skips an id already on record, so the first path to observe a fact
+  keeps its observation time and reason; a later path re-observing the same
+  fact adds nothing and overwrites nothing.
+
+`observed_at_source` separates the instant the broker supplied from the instant
+we happened to look: `broker_execution_time` for an execution, and for an
+acknowledgement `broker_submitted_at` when the broker returned a timezone-aware
+submission instant, otherwise `local_observation_time`. A broker-time source is
+rejected outright when no broker instant was supplied.
+
+An order-level aggregate fill — one averaged number the broker derived rather
+than an execution it reported — is recorded as `broker_execution` UNOBSERVED
+with no execution id, keyed by the `aggregate` outcome. A filled order for
+which the broker returned no usable detail at all is the same stage UNOBSERVED
+keyed by `missing`. Neither is ever counted as a broker execution.
+
+Observation failures never affect the broker action that already happened:
+events are built inside the guarded recording call, so a builder that refuses
+to make a dishonest record (an order with no id, a broker instant that was
+never sent) cannot take the order path down with it, and a write that fails is
+a lost record rather than a lost order.
+
+## Reading the report
+
 `GET /performance/entry-funnel` requires offset-aware period_start/period_end
 and optionally symbol/limit (default 2,000; maximum 10,000). It returns bounded
 raw events and groups by stage/status/horizon, symbol-vs-stage scope, session,
@@ -32,7 +76,25 @@ venue and code/config version. `declared_population_sum` is kept distinct from
 event_count. Truncation is explicit; aggregates from a truncated query are
 partial and cannot be used as a complete funnel denominator.
 
-Coverage still excludes the upstream screener's original population, broker
-acknowledgements and individual fills. Those stages are listed as not yet
-instrumented rather than reconstructed from downstream survivors. Order policy,
-risk thresholds and approval semantics are unchanged.
+`broker_observations` reports `acknowledged_orders` (distinct order ids seen at
+`broker_ack`, not acknowledgement rows), distinct `explicit_broker_executions`
+(order id plus broker execution id) and `execution_detail_unobserved_events`
+— execution-stage rows carrying no execution id, which are counted separately
+precisely because they are not executions. All three are derived from the same
+bounded row set as `groups`. Under truncation these are partial counts, not an execution census.
+A window with no broker rows keeps `broker_acknowledgements` and `fills` listed
+in `not_yet_instrumented`; neither is inferred from the orders that exist.
+
+## Known gaps
+
+Coverage still excludes the upstream screener's original population. A
+submission that timed out or raised a broker error returns before the broker
+stages are reached, so no acknowledgement is recorded for it; the existing
+`broker_submit_timeout` / `broker_submit_failed` system events remain the
+record of those cases. The intraday poller records acknowledgements and
+explicit executions only — when it is the first path to see an aggregate-only
+fill, no UNOBSERVED execution-stage row is written for that order, so
+`execution_detail_unobserved_events` depends on which path observed the fill.
+These are listed as not yet instrumented rather than reconstructed from
+downstream survivors. Order policy, risk thresholds and approval semantics are
+unchanged.

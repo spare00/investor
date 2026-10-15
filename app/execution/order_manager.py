@@ -487,19 +487,6 @@ class OrderManager:
             venue=(row.raw_payload or {}).get("venue"),
         )
         status = str(getattr(getattr(result, "status", None), "value", "unknown") or "unknown")
-        events = [
-            funnel.broker_ack_event(
-                ctx,
-                order_id=row.id,
-                broker_order_id=row.broker_order_id,
-                outcome=status,
-                status=funnel.STATUS_PASS if status not in {"rejected", "unknown"} else funnel.STATUS_DROP,
-                reason="broker_reported_order_status",
-                symbol=row.symbol,
-                observed_at=submitted if source != funnel.OBSERVED_LOCALLY else None,
-                observed_at_source=source,
-            )
-        ]
         executions = list(
             (
                 await self.session.execute(select(Execution).where(Execution.order_id == row.id))
@@ -512,36 +499,57 @@ class OrderManager:
             and item.raw_payload.get("fill_source") == "broker_execution"
             and item.broker_execution_id
         ]
-        if explicit:
-            events.extend(
-                funnel.broker_execution_event(
+
+        def build() -> list[Any]:
+            events = [
+                funnel.broker_ack_event(
                     ctx,
                     order_id=row.id,
                     broker_order_id=row.broker_order_id,
-                    execution_id=item.broker_execution_id,
-                    symbol=row.symbol,
-                    executed_at=item.executed_at,
-                )
-                for item in explicit
-            )
-        elif status == "filled":
-            events.append(
-                funnel.unobserved_execution_detail(
-                    ctx,
-                    order_id=row.id,
-                    broker_order_id=row.broker_order_id,
-                    outcome="aggregate" if executions else "missing",
-                    reason=(
-                        funnel.REASON_EXECUTION_AGGREGATE_ONLY
-                        if executions
-                        else funnel.REASON_EXECUTION_UNAVAILABLE
+                    outcome=status,
+                    status=(
+                        funnel.STATUS_DROP
+                        if status in {"rejected", "unknown"}
+                        else funnel.STATUS_PASS
                     ),
+                    reason="broker_reported_order_status",
                     symbol=row.symbol,
                     observed_at=submitted if source != funnel.OBSERVED_LOCALLY else None,
                     observed_at_source=source,
                 )
-            )
-        await record_funnel_events(self.session, logger, events)
+            ]
+            if explicit:
+                events.extend(
+                    funnel.broker_execution_event(
+                        ctx,
+                        order_id=row.id,
+                        broker_order_id=row.broker_order_id,
+                        execution_id=item.broker_execution_id,
+                        symbol=row.symbol,
+                        executed_at=item.executed_at,
+                    )
+                    for item in explicit
+                )
+            elif status == "filled":
+                events.append(
+                    funnel.unobserved_execution_detail(
+                        ctx,
+                        order_id=row.id,
+                        broker_order_id=row.broker_order_id,
+                        outcome="aggregate" if executions else "missing",
+                        reason=(
+                            funnel.REASON_EXECUTION_AGGREGATE_ONLY
+                            if executions
+                            else funnel.REASON_EXECUTION_UNAVAILABLE
+                        ),
+                        symbol=row.symbol,
+                        observed_at=submitted if source != funnel.OBSERVED_LOCALLY else None,
+                        observed_at_source=source,
+                    )
+                )
+            return events
+
+        await record_funnel_events(self.session, logger, build)
 
     async def cancel_order(self, order_id: UUID) -> Order:
         result = await self.session.execute(select(Order).where(Order.id == order_id))

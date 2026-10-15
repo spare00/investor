@@ -3,7 +3,7 @@
 원본: `docs/improvement_backlog_2026-10-15.md` (로컬 분석 문서로 gitignore 대상). 이 파일은 코드와 함께 보존하는 진행 기록이다.
 
 
-현재 구현 기준: `533b4a5` (2026-10-16 Brisbane). 구현과 배포·실데이터·전진 검증을 구분한다. 마지막 전체 unit 회귀는 소켓 제외 927 통과/2 skip, 소켓 별도 7 통과다. 이후 장중 노출 변경은 관련 28개 검증을 통과했다. 계산 버전은 1.5.0이다.
+현재 구현 기준: `989af5f` 및 아래 P1-10 계약 보완 (2026-10-16 Brisbane). 구현과 배포·실데이터·전진 검증을 구분한다. 마지막 전체 unit 회귀는 소켓 제외 978 통과/2 skip이다. 계산 버전은 1.5.0이다.
 
 | ID | 현재 상태 | 구현 근거 / 남은 완료 조건 |
 |---|---|---|
@@ -16,7 +16,7 @@
 | 07 | 부분 | `1315370` 및 후속 제출/동기화 경로 보완으로 broker execution ID별 부분체결·후행 commission을 멱등 보존한다. 초기 lot·실제 과거/statement 완전성 검증은 남음. |
 | 08 | 부분 | `8ab8820` 제한된 멱등 canonical 재집계·누락 감지. 운영 재집계 적용/검증 남음. |
 | 09 | 부분 | `9286102` 결과 영속화·고정 분석 cutoff·신뢰도·환경 분리. 고정 전체 입력/SQL/offline replay 및 비 API 저장 남음. |
-| 10 | 부분 | `f556fe4` 실제 pipeline/validator 단계별 영속 관측. upstream screener 전체 모집단·broker ack/개별 fill 남음. |
+| 10 | 부분 | `f556fe4`, `989af5f` 실제 pipeline/validator와 broker ack·명시적 execution별 영속 관측. upstream screener 전체 모집단, 제출 실패 전 broker 결과와 aggregate-only poller detail은 남음. |
 | 11 | 부분 | `fabedee` watchlist 변경 시 live horizon/exit 제약 유지. 서로 다른 horizon 추가 진입 및 전체 경로/당시 버전 대조 남음. |
 | 12 | 조사·수정 대기 | 네 horizon 후보/필요 bar 공급의 단계별 재현과 원인 구분 남음. |
 | 13 | 부분 | 앱 시작 identity를 향후 SystemEvent/health에 기록하도록 구현. 실제 배포/OS process 시작과 과거 9/23·10/7 cohort 원인 재현은 미확정. |
@@ -183,3 +183,10 @@
 - Claude Code의 격리 worktree 구현을 Codex가 검토·통합했다. 주문 제출 직후 FILLED 및 `OrderManager` 동기화도 polling과 같은 실행별 persistence를 사용한다. 따라서 명시적 fill 목록이 있으면 aggregate execution을 추가하지 않으며, 이후 poll과 충돌하거나 이중 집계하지 않는다. fill 상세가 없을 때만 broker가 명시한 filled quantity와 average price로 label된 aggregate fallback을 남긴다.
 - 전용 회귀는 부분체결 반복 poll, 지연 commission, 취소 전 체결, 통화 불일치 수수료, IBKR `UNSET_DOUBLE`, 제출/동기화 직후 fill, 이후 poll 멱등성을 포함한다. 관련 36개 테스트와 Ruff를 통과했고, 전체 unit 회귀는 두 묶음 합계 969 passed, 2 skipped였다.
 - 이 구현은 초기 lot을 복구하거나 과거 broker/statement 기록의 누락을 채우지 않는다. 운영 배포·과거 데이터 재작성·주문 정책 변경은 수행하지 않았다.
+
+## 후속 21 — 10의 broker acknowledgement·명시 체결 관측 계약
+
+- 주문 제출, order-manager 상태 동기화 및 intraday poller가 같은 broker 사실을 보더라도 local order와 outcome/execution ID로 만든 안정 event ID에 한 번만 저장한다. acknowledgement는 broker outcome별 PASS/DROP이고, 명시 broker execution만 execution-stage PASS로 기록한다.
+- order-level aggregate fill 또는 broker detail 부재는 execution으로 부풀리지 않는다. 제출 경로는 각각 aggregate/missing `UNOBSERVED` event로 남기며, poller가 aggregate-only 결과를 처음 본 경우에는 acknowledgement만 남기는 현재 관측 한계를 문서화했다.
+- 관측 event 구성 또는 저장 실패는 이미 발생한 broker action을 실패시키지 않는다. event builder를 보호된 기록 경계 안에서 실행하도록 수정했다.
+- Claude Code 산출물을 검토·통합했으며 broker 퍼널 전용 9개를 포함한 관련 51개 테스트와 Ruff를 통과했다. 전체 unit 회귀는 두 묶음 합계 978 passed, 2 skipped였다. upstream screener 모집단, broker 제출 실패 전 결과, aggregate-only poller의 execution-detail 관측은 여전히 10의 미완료 범위다.

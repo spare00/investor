@@ -546,40 +546,51 @@ class BrokerUpdateProcessor:
             venue=(row.raw_payload or {}).get("venue"),
         )
         status = str(getattr(getattr(remote, "status", None), "value", "unknown") or "unknown")
-        events = [
-            funnel.broker_ack_event(
-                ctx,
-                order_id=row.id,
-                broker_order_id=row.broker_order_id,
-                outcome=status,
-                status=funnel.STATUS_PASS if status not in {"rejected", "unknown"} else funnel.STATUS_DROP,
-                reason="broker_polled_order_status",
-                symbol=row.symbol,
-                observed_at=stamped if source != funnel.OBSERVED_LOCALLY else None,
-                observed_at_source=source,
-            )
-        ]
         executions = list(
-            (await self.session.execute(select(Execution).where(Execution.order_id == row.id))).scalars()
+            (
+                await self.session.execute(select(Execution).where(Execution.order_id == row.id))
+            ).scalars()
         )
         explicit = [
-            item for item in executions
+            item
+            for item in executions
             if isinstance(item.raw_payload, dict)
             and item.raw_payload.get("fill_source") == _EXPLICIT_SOURCE
             and item.broker_execution_id
         ]
-        events.extend(
-            funnel.broker_execution_event(
-                ctx,
-                order_id=row.id,
-                broker_order_id=row.broker_order_id,
-                execution_id=item.broker_execution_id,
-                symbol=row.symbol,
-                executed_at=item.executed_at,
+
+        def build() -> list[Any]:
+            events = [
+                funnel.broker_ack_event(
+                    ctx,
+                    order_id=row.id,
+                    broker_order_id=row.broker_order_id,
+                    outcome=status,
+                    status=(
+                        funnel.STATUS_DROP
+                        if status in {"rejected", "unknown"}
+                        else funnel.STATUS_PASS
+                    ),
+                    reason="broker_polled_order_status",
+                    symbol=row.symbol,
+                    observed_at=stamped if source != funnel.OBSERVED_LOCALLY else None,
+                    observed_at_source=source,
+                )
+            ]
+            events.extend(
+                funnel.broker_execution_event(
+                    ctx,
+                    order_id=row.id,
+                    broker_order_id=row.broker_order_id,
+                    execution_id=item.broker_execution_id,
+                    symbol=row.symbol,
+                    executed_at=item.executed_at,
+                )
+                for item in explicit
             )
-            for item in explicit
-        )
-        await record_funnel_events(self.session, logger, events)
+            return events
+
+        await record_funnel_events(self.session, logger, build)
 
     async def apply_remote_status(self, row: Order, raw_status: str, remote: Any) -> str:
         mapped = _STATUS_MAP.get(raw_status.lower(), InternalOrderState.UNKNOWN)
