@@ -25,6 +25,7 @@ from app.execution.position_manager import PositionManager
 from app.execution.safety_controls import trading_controls
 from app.execution.validation import ExecutionValidationResult, ExecutionValidator
 from app.models import Order
+from app.observability.entry_funnel_store import persist_funnel_events
 from app.risk import LossStreak, PortfolioRiskView, PositionRiskView
 from app.schemas.risk_manager import PortfolioStateInput, ProposedTrade
 from app.services.audit import AuditService
@@ -341,6 +342,9 @@ class WorkflowService:
             ],
             recent_lessons=await load_committee_lessons(self.session),
             outcome_pnls=await symbol_close_pnls(self.session),
+            event_sink=(lambda events: persist_funnel_events(self.session, events))
+            if self.persist
+            else None,
         )
 
         # After agents: boost theme-aligned names + rebuild focus for rest of session / next cycle.
@@ -375,6 +379,8 @@ class WorkflowService:
             horizon_by_symbol=horizons,
             block_new_entries=block_entries,
         )
+        if self.persist:
+            await persist_funnel_events(self.session, validation.funnel_events)
 
         orders: list[Order] = []
         from app.execution.firm_execution import materialize_cio_decision
@@ -587,6 +593,9 @@ class WorkflowService:
             workflow_id=wf,
             recent_lessons=await load_committee_lessons(self.session),
             outcome_pnls=await symbol_close_pnls(self.session),
+            event_sink=(lambda events: persist_funnel_events(self.session, events))
+            if self.persist
+            else None,
         )
 
         # Postmarket: do not produce new entry intents — validation with empty actions.
@@ -623,6 +632,8 @@ class WorkflowService:
             data_quality_score=collection.aggregate_quality,
             workflow_id=str(wf),
         )
+        if self.persist:
+            await persist_funnel_events(self.session, validation.funnel_events)
         notes.append(
             f"decision_quality_proxy={analysis.devil.challenge_score:.2f}",
         )

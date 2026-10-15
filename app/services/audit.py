@@ -17,6 +17,9 @@ class AuditService:
         self.session = session
 
     async def persist_analysis(self, analysis: AnalysisBundle) -> None:
+        from app.observability.entry_funnel_store import persist_funnel_events
+
+        await persist_funnel_events(self.session, getattr(analysis, "funnel_events", []))
         wf = analysis.workflow_id
         now = datetime.now(UTC)
 

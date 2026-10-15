@@ -3,9 +3,10 @@
 from __future__ import annotations
 
 import asyncio
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from uuid import UUID, uuid4
+from zoneinfo import ZoneInfo
 
 from app.agents.briefs import mi_summary_for_downstream
 from app.agents.cio import CIOAgent
@@ -22,6 +23,7 @@ from app.market.book_context import (
     index_symbols_for_venue,
 )
 from app.market.live_prices import assess_collection_price_integrity
+from app.observability import entry_funnel as funnel
 from app.schemas import (
     DevilsAdvocateOutput,
     MacroStrategistOutput,
@@ -217,6 +219,7 @@ class AnalysisBundle:
     devil: DevilsAdvocateOutput
     cio: CIODecision
     completed_at: datetime
+    funnel_events: list[dict] = field(default_factory=list)
 
 
 class AgentPipeline:
@@ -254,6 +257,7 @@ class AgentPipeline:
         venue: str | None = None,
         recent_lessons: list[dict] | None = None,
         outcome_pnls: dict[str, list[float]] | None = None,
+        event_sink=None,
     ) -> AnalysisBundle:
         wf = workflow_id or collection.workflow_id or uuid4()
         as_of = collection.collected_at
@@ -271,6 +275,73 @@ class AgentPipeline:
             entry_list = list(active_book.allowlist) or list(self.settings.trade_allowlist)
         watch_ctx = enrich_watchlist_context(watchlist_context)
         book_payload = active_book.to_dict()
+
+        funnel_ctx = funnel.funnel_context(
+            workflow_id=wf,
+            run_ref=as_of.isoformat(),
+            observed_at=as_of,
+            settings=self.settings,
+            venue=active_book.venue,
+            session_date=active_book.session_date
+            or as_of.astimezone(ZoneInfo(active_book.market_timezone)).date().isoformat(),
+        )
+        book_payload["session_date"] = funnel_ctx.session_date
+        book_payload["session_date_basis"] = (
+            "book_context" if active_book.session_date else "market_local_date"
+        )
+        horizon_by_symbol = {
+            str(row.get("symbol") or "").upper(): str(row.get("horizon") or "")
+            for row in watch_ctx
+            if row.get("symbol")
+        }
+
+        async def _emit(events):
+            records = funnel.emit(logger, events)
+            if event_sink is not None:
+                await event_sink([event.as_dict() for event in records])
+
+        await _emit(
+            funnel.stage_counts(
+                funnel_ctx,
+                {
+                    funnel.STAGE_COLLECTION: len(collection.markets),
+                    funnel.STAGE_UNIVERSE: len(entry_list),
+                    # No watchlist context at all means the horizon population was
+                    # never observed here; it is not the allowlist by another name.
+                    funnel.STAGE_HORIZON: (
+                        len(horizon_by_symbol) if watchlist_context is not None else None
+                    ),
+                },
+                stages=(funnel.STAGE_COLLECTION, funnel.STAGE_UNIVERSE, funnel.STAGE_HORIZON),
+                unobserved_reasons={funnel.STAGE_HORIZON: "no_watchlist_context_supplied"},
+            ),
+        )
+        await _emit(
+            funnel.symbol_events(
+                funnel_ctx,
+                funnel.STAGE_UNIVERSE,
+                passed=entry_list,
+                horizons=horizon_by_symbol,
+                pass_reason="included_in_pipeline_entry_allowlist",
+            )
+        )
+        await _emit(
+            [
+                funnel.stage_event(
+                    funnel_ctx,
+                    funnel.STAGE_HORIZON,
+                    funnel.STATUS_INPUT
+                    if horizon_by_symbol.get(symbol.upper())
+                    else funnel.STATUS_UNOBSERVED,
+                    reason="supplied_watchlist_horizon"
+                    if horizon_by_symbol.get(symbol.upper())
+                    else "no_horizon_context_for_symbol",
+                    symbol=symbol,
+                    horizon=horizon_by_symbol.get(symbol.upper()),
+                )
+                for symbol in entry_list
+            ]
+        )
 
         def _trace() -> TraceMetadata:
             return TraceMetadata(source_data_timestamp=as_of, book=book_payload)
@@ -377,6 +448,23 @@ class AgentPipeline:
             if m.vix is not None:
                 vix = m.vix
 
+        await _emit(
+            funnel.stage_counts(
+                funnel_ctx,
+                {funnel.STAGE_TAPE: len(symbol_bars) + len(index_bars)},
+                stages=(funnel.STAGE_TAPE,),
+            ),
+        )
+        await _emit(
+            funnel.symbol_events(
+                funnel_ctx,
+                funnel.STAGE_TAPE,
+                passed=[bar.symbol for bar in [*index_bars, *symbol_bars]],
+                horizons=horizon_by_symbol,
+                pass_reason="quant_bar_input_supplied",
+            )
+        )
+
         quant_in = QuantStrategistInput(
             as_of=as_of,
             index_bars=index_bars,
@@ -396,6 +484,35 @@ class AgentPipeline:
             macro_out, quant_out = await asyncio.gather(
                 self.macro.run(macro_in),
                 self.quant.run(quant_in),
+            )
+
+        await _emit(
+            funnel.stage_counts(
+                funnel_ctx,
+                {
+                    funnel.STAGE_QUANT_VIEW: (
+                        None if quant_out.symbol_views is None else len(quant_out.symbol_views)
+                    )
+                },
+                stages=(funnel.STAGE_QUANT_VIEW,),
+                unobserved_reasons={funnel.STAGE_QUANT_VIEW: "quant_returned_no_symbol_views"},
+            ),
+        )
+        if quant_out.symbol_views is not None:
+            view_symbols = {view.symbol.upper() for view in quant_out.symbol_views}
+            await _emit(
+                funnel.symbol_events(
+                    funnel_ctx,
+                    funnel.STAGE_QUANT_VIEW,
+                    passed=sorted(view_symbols),
+                    dropped={
+                        symbol: "no_quant_view_for_entry_symbol"
+                        for symbol in entry_list
+                        if symbol.upper() not in view_symbols
+                    },
+                    horizons=horizon_by_symbol,
+                    pass_reason="quant_view_emitted",
+                )
             )
 
         live_req, feed_live, price_providers, price_notes = assess_collection_price_integrity(
@@ -422,6 +539,29 @@ class AgentPipeline:
             trace=_trace(),
         )
         risk_out = await self.risk.run(risk_in)
+        # Risk runs before the CIO here, so the funnel records it in that order.
+        risk_ok = (
+            risk_out.overall_verdict
+            in {
+                RiskVerdict.APPROVED,
+                RiskVerdict.CONDITIONAL,
+                RiskVerdict.SIZE_REDUCED,
+            }
+            and not risk_out.halt_new_trades
+        )
+        await _emit(
+            [
+                funnel.stage_event(
+                    funnel_ctx,
+                    funnel.STAGE_RISK_GATE,
+                    funnel.STATUS_PASS if risk_ok else funnel.STATUS_DROP,
+                    reason=(
+                        f"verdict:{risk_out.overall_verdict.value}"
+                        f":halt_new_trades={risk_out.halt_new_trades}"
+                    ),
+                )
+            ],
+        )
 
         theses = [
             ProposedThesis(
@@ -512,15 +652,6 @@ class AgentPipeline:
         from app.agents.cio import ensure_cio_takes_setups, reconcile_nameless_entry
         from app.market.paper_gates import paper_aggressive_entries
 
-        risk_ok = (
-            risk_out.overall_verdict
-            in {
-                RiskVerdict.APPROVED,
-                RiskVerdict.CONDITIONAL,
-                RiskVerdict.SIZE_REDUCED,
-            }
-            and not risk_out.halt_new_trades
-        )
         cio_out = ensure_cio_takes_setups(
             cio_out,
             quant=quant_out,
@@ -553,6 +684,38 @@ class AgentPipeline:
             has_positions=any(abs(p.quantity or 0) > 1e-9 for p in portfolio.positions),
         )
 
+        entry_syms = [
+            p.symbol.upper() for p in cio_out.symbol_actions if p.action in _ENTRY_ACTIONS
+        ]
+        quant_candidates = [
+            str(v.symbol).upper()
+            for v in (quant_out.symbol_views or [])
+            if v.symbol and v.entry_zone is not None
+        ]
+        await _emit(
+            funnel.stage_counts(
+                funnel_ctx,
+                {funnel.STAGE_CIO_PLAN: len(entry_syms)},
+                stages=(funnel.STAGE_CIO_PLAN,),
+            ),
+        )
+        await _emit(
+            funnel.symbol_events(
+                funnel_ctx,
+                funnel.STAGE_CIO_PLAN,
+                passed=entry_syms,
+                # Observed upstream with an entry zone, no entry action here. The
+                # reason is the absence itself; the CIO's internal cause is not visible.
+                dropped={
+                    sym: "absent_from_cio_entry_plan"
+                    for sym in quant_candidates
+                    if sym not in set(entry_syms)
+                },
+                horizons=horizon_by_symbol,
+                pass_reason="cio_entry_action",
+            ),
+        )
+
         logger.info(
             "agent_pipeline_complete",
             workflow_id=str(wf),
@@ -569,4 +732,5 @@ class AgentPipeline:
             devil=devil_out,
             cio=cio_out,
             completed_at=datetime.now(UTC),
+            funnel_events=list(funnel_ctx.events),
         )

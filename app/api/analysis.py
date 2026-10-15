@@ -12,6 +12,7 @@ from app.agents.pipeline import AgentPipeline
 from app.core.config import get_settings
 from app.core.database import get_db_session
 from app.core.logging import get_logger
+from app.observability.entry_funnel_store import persist_funnel_events
 from app.services.collection import DataCollectionService
 from app.services.llm import get_llm_client
 
@@ -111,6 +112,7 @@ async def _run_analysis(
             workflow_id=workflow_id,
             recent_lessons=await load_committee_lessons(session),
             outcome_pnls=await symbol_close_pnls(session),
+            event_sink=lambda events: persist_funnel_events(session, events),
         )
     except Exception as exc:  # noqa: BLE001
         logger.exception("analysis_run_failed", workflow_id=str(workflow_id))

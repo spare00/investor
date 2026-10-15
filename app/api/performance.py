@@ -161,6 +161,24 @@ async def performance_trades(
     return await _svc(session).trade_metrics(start, end)
 
 
+@router.get("/performance/entry-funnel")
+async def performance_entry_funnel(
+    period_start: datetime,
+    period_end: datetime,
+    symbol: str | None = None,
+    limit: int = Query(default=2000, ge=1, le=10000),
+    session: AsyncSession = Depends(get_db_session),
+) -> dict[str, Any]:
+    from app.observability.entry_funnel_store import funnel_report
+
+    try:
+        return await funnel_report(
+            session, start=period_start, end=period_end, symbol=symbol, limit=limit
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+
 @router.get("/performance/feedback")
 async def performance_feedback(session: AsyncSession = Depends(get_db_session)) -> dict[str, Any]:
     """Strategy scoreboard and execution breaks. Does not change the playbook."""

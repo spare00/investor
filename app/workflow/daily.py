@@ -22,6 +22,7 @@ from app.execution.safety_controls import TradingControls, trading_controls
 from app.ingestion.pipeline import DataCollectionPipeline
 from app.market.calendar import MarketCalendarService
 from app.models import DailyWorkflowRun, ScheduledJobRecord, WorkflowStateTransition
+from app.observability.entry_funnel_store import persist_funnel_events
 from app.services.collection import DataCollectionService
 from app.services.llm import FakeLLMProvider, get_llm_client
 from app.workflow.closing import ClosingPolicyEngine
@@ -319,6 +320,7 @@ class DailyWorkflowService:
                 book=book,
                 recent_lessons=await load_committee_lessons(self.session),
                 outcome_pnls=await symbol_close_pnls(self.session),
+                event_sink=lambda events: persist_funnel_events(self.session, events),
             )
             from app.services.audit import AuditService
 

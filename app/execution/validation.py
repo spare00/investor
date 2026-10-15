@@ -6,11 +6,15 @@ from dataclasses import dataclass, field
 from datetime import UTC, datetime
 
 from app.core.config import Settings, get_settings
+from app.core.logging import get_logger
 from app.execution.safety_controls import TradingControls, trading_controls
 from app.market.venues import get_venue_spec, venue_for_symbol
+from app.observability import entry_funnel as funnel
 from app.risk import DeterministicRiskEngine, PortfolioRiskView, TradeIntent, engine_from_settings
 from app.schemas.cio import CIODecision, SymbolActionPlan
 from app.schemas.common import PortfolioAction, SymbolAction
+
+logger = get_logger(__name__)
 
 ENTRY_ACTIONS = {
     SymbolAction.STRONG_BUY,
@@ -61,6 +65,7 @@ class ExecutionValidationResult:
     intents: list[ValidatedOrderIntent] = field(default_factory=list)
     rejections: list[str] = field(default_factory=list)
     validated_at: datetime = field(default_factory=lambda: datetime.now(UTC))
+    funnel_events: list[dict] = field(default_factory=list)
 
 
 class ExecutionValidator:
@@ -99,15 +104,69 @@ class ExecutionValidator:
         horizon_by_symbol: dict[str, str] | None = None,
         block_new_entries: bool = False,
     ) -> ExecutionValidationResult:
+        funnel_ctx = funnel.funnel_context(
+            workflow_id=workflow_id,
+            run_ref=str(decision.decision_id),
+            observed_at=decision.timestamp,
+            venue=(getattr(decision.trace, "book", None) or {}).get("venue"),
+            session_date=(getattr(decision.trace, "book", None) or {}).get("session_date"),
+            settings=self.settings,
+        )
+        plan_count = len(decision.symbol_actions)
+
+        def _result(**kwargs) -> ExecutionValidationResult:
+            result = ExecutionValidationResult(**kwargs)
+            funnel.emit(
+                logger,
+                [
+                    funnel.stage_event(
+                        funnel_ctx,
+                        funnel.STAGE_VALIDATOR_RESULT,
+                        funnel.STATUS_PASS if result.approved else funnel.STATUS_DROP,
+                        reason="batch_approved"
+                        if result.approved
+                        else "batch_rejected:" + ";".join(result.rejections),
+                        count=len(result.intents),
+                    )
+                ],
+            )
+            result.funnel_events = list(funnel_ctx.events)
+            return result
+
         if not self.controls.is_new_order_allowed():
             snap = self.controls.snapshot()
-            return ExecutionValidationResult(
+            reason = f"trading_controls:{snap.state.value}:{snap.reason}"
+            funnel.emit(
+                logger,
+                [
+                    funnel.stage_event(
+                        funnel_ctx,
+                        funnel.STAGE_VALIDATOR_INPUT,
+                        funnel.STATUS_DROP,
+                        reason=reason,
+                        count=plan_count,
+                    )
+                ],
+            )
+            return _result(
                 approved=False,
-                rejections=[f"trading_controls:{snap.state.value}:{snap.reason}"],
+                rejections=[reason],
             )
 
         if decision.portfolio_action in RISK_INCREASING_PORTFOLIO and not decision.risk_approval:
-            return ExecutionValidationResult(
+            funnel.emit(
+                logger,
+                [
+                    funnel.stage_event(
+                        funnel_ctx,
+                        funnel.STAGE_VALIDATOR_INPUT,
+                        funnel.STATUS_DROP,
+                        reason="cio_risk_approval_false",
+                        count=plan_count,
+                    )
+                ],
+            )
+            return _result(
                 approved=False,
                 rejections=["cio_risk_approval_false"],
             )
@@ -116,17 +175,40 @@ class ExecutionValidator:
         # still execute — local CIO often HOLDs the book while flattening 단타.
         skip_entries = block_new_entries or decision.portfolio_action in ANALYSIS_ONLY_PORTFOLIO
 
+        funnel.emit(
+            logger,
+            funnel.stage_counts(
+                funnel_ctx,
+                {funnel.STAGE_VALIDATOR_INPUT: plan_count},
+                stages=(funnel.STAGE_VALIDATOR_INPUT,),
+            ),
+        )
+
         if decision.portfolio_action == PortfolioAction.STAY_CASH and not decision.symbol_actions:
-            return ExecutionValidationResult(approved=True, intents=[], rejections=[])
+            return _result(approved=True, intents=[], rejections=[])
 
         intents: list[ValidatedOrderIntent] = []
         entry_rejections: list[str] = []
         exit_rejections: list[str] = []
         horizons = horizon_by_symbol or {}
         seen = seen_idempotency_keys or set()
+        funnel_events: list[funnel.FunnelEvent] = []
+
+        def _candidate(plan: SymbolActionPlan, status: str, reason: str) -> None:
+            funnel_events.append(
+                funnel.stage_event(
+                    funnel_ctx,
+                    funnel.STAGE_VALIDATOR_CANDIDATE,
+                    status,
+                    reason=reason,
+                    symbol=plan.symbol,
+                    horizon=horizons.get(plan.symbol.upper()),
+                )
+            )
 
         for plan in decision.symbol_actions:
             if plan.action in {SymbolAction.HOLD, SymbolAction.NO_TRADE, SymbolAction.STAY_CASH}:
+                _candidate(plan, funnel.STATUS_DROP, f"informational_action:{plan.action.value}")
                 continue  # informational only — not an order, not a rejection
             # Per-symbol venue when allowlist is the default primary set; callers that
             # pass entry_universe already scoped the book.
@@ -158,31 +240,53 @@ class ExecutionValidator:
                 venue=plan_venue,
             )
             if result is None:
+                _candidate(plan, funnel.STATUS_DROP, "new_entry_skipped_by_caller_block")
                 continue  # skipped (e.g. new entry in closing window)
             if isinstance(result, str):
+                _candidate(plan, funnel.STATUS_DROP, result)
                 if plan.action in EXIT_ACTIONS:
                     exit_rejections.append(result)
                 else:
                     entry_rejections.append(result)
             else:
+                _candidate(plan, funnel.STATUS_PASS, f"validated_{result.side}_intent")
                 intents.append(result)
                 seen.add(result.idempotency_key)
+
+        funnel.emit(
+            logger,
+            [
+                *funnel_events,
+                funnel.stage_event(
+                    funnel_ctx,
+                    funnel.STAGE_VALIDATOR_CANDIDATE,
+                    funnel.STATUS_PASS,
+                    reason="validated_order_intents",
+                    count=len(intents),
+                ),
+                funnel.stage_event(
+                    funnel_ctx,
+                    funnel.STAGE_VALIDATOR_CANDIDATE,
+                    funnel.STATUS_DROP,
+                    reason="rejected_candidates",
+                    count=len(entry_rejections) + len(exit_rejections),
+                ),
+            ],
+        )
 
         # New risk stays fail-closed. Flatten/reduce proceeds for every symbol
         # that passed so one bad exit cannot freeze the rest of the book.
         if entry_rejections:
-            return ExecutionValidationResult(
+            return _result(
                 approved=False,
                 intents=[],
                 rejections=entry_rejections + exit_rejections,
             )
         if intents:
-            return ExecutionValidationResult(
-                approved=True, intents=intents, rejections=exit_rejections
-            )
+            return _result(approved=True, intents=intents, rejections=exit_rejections)
         if exit_rejections:
-            return ExecutionValidationResult(approved=False, intents=[], rejections=exit_rejections)
-        return ExecutionValidationResult(approved=True, intents=[], rejections=[])
+            return _result(approved=False, intents=[], rejections=exit_rejections)
+        return _result(approved=True, intents=[], rejections=[])
 
     def _validate_plan(
         self,

@@ -97,3 +97,12 @@
 - 운영 상대성과는 이 기준을 통과한 persisted AUD 총수익 지수만 사용한다. unverified adjusted/raw 가격, 추정 FX, 단위/series 변경, 상충 관측은 미제공한다. 계좌 자체 AUD 통화가 미확정이어도 상대성과를 계산하지 않는다. 소스 문서와 point checksum을 API에 반환한다.
 - 관련 테스트 136개, 전체 lint/format 통과. 계산 버전 1.4.0. 실제 historical total-return/FX 자료 수입은 아직 수행하지 않았으며 공급 자료가 없는 구간은 미제공이다.
 - equity chart의 native price 라인은 별도 진단 경로다. 화면에서 AUD 성과와 혼동되지 않게 하는 작업은 32에 남아 있다. 수입 계약은 `docs/benchmark_evidence.md`.
+
+## 후속 11 — 10의 실제 pipeline/validator 계측과 실패 전 관측 보존
+
+- Claude artifact `implementation-dbf3a0e4-eff0-4606-b966-379bb953cdf1`의 실제 단계 계측을 검토했다. collection/진입 allowlist/horizon/bar/quant-view/pre-CIO 위험판정/CIO 계획/validator 후보에 버전·종목·사유를 기록한다. 위험판정이 CIO보다 앞서는 실제 순서를 보존한다.
+- Codex 보완: index bar도 포함해 medium 입력을 누락 집계하지 않으며, 후보 개별 통과와 최종 batch 결과를 구분했다. invocation ID·시장/세션 label·실제 recorded_at을 보존한다. 원래 upstream screener 입력은 관측하지 않았다고 명시한다.
+- 동일 event UUID로 SystemEvent에 멱등 저장하며 분석 실패 직전 관측도 각 단계 sink를 통해 남긴다. 주요 workflow/daily/intraday/analysis API와 실행 intent 경로에 연결했다. 읽기 전용 `/performance/entry-funnel`은 제한된 원본 및 stage/status/horizon/session/venue/code/config별 집계를 제공한다. event 수와 선언된 모집단 수를 분리하고 truncation을 표시한다.
+- 관련 테스트 88개와 전체 lint/format 통과. 실패한 pipeline에서 초기 관측만 남고 downstream이 만들어지지 않는 사례, 일부 후보가 통과해도 batch가 거절되어 실제 반환 intent 0인 사례를 검증했다.
+- 아직 upstream screener 전체 모집단, broker ack와 개별 fill 단계가 남아 10은 부분이다. 상세 범위는 `docs/entry_funnel.md`. 주문·위험 승인 정책은 변경하지 않았다.
+- 전체 단위 회귀 확인(소켓 테스트 파일 제외): 856 통과/16 실패/2 skip. 실패 ID는 앞서 변경 전에도 재현한 16개와 동일하다. 해당 기존 실패도 fallback/보유 규칙 점검 단계에서 해소할 대상으로 유지한다.

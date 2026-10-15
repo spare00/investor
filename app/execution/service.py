@@ -118,6 +118,9 @@ class ExecutionService:
             horizon_by_symbol=horizons,
             block_new_entries=block_new_entries,
         )
+        from app.observability.entry_funnel_store import persist_funnel_events
+
+        await persist_funnel_events(self.session, validation.funnel_events)
         created: list[OrderIntent] = []
         for v in validation.intents:
             intent_type = IntentType.OPEN_LONG if v.side == "buy" else IntentType.CLOSE_LONG

@@ -17,6 +17,7 @@ from app.execution.safety_controls import TradingControls, trading_controls
 from app.intraday.events import IntradayEventBus
 from app.intraday.modes import IntradayOperationMode, ModeCapabilities, resolve_mode
 from app.models import IntradayAnalysisRun, IntradayDecisionRecord, PositionLifecycle
+from app.observability.entry_funnel_store import persist_funnel_events
 from app.schemas.cio import CIODecision
 from app.schemas.common import PortfolioAction
 from app.services.collection import DataCollectionService
@@ -195,6 +196,7 @@ class IntradayAgentService:
                 book=book_ctx,
                 recent_lessons=await load_committee_lessons(self.session),
                 outcome_pnls=await symbol_close_pnls(self.session),
+                event_sink=lambda events: persist_funnel_events(self.session, events),
             )
             from app.services.audit import AuditService
 
