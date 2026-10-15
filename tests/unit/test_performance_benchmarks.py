@@ -12,7 +12,30 @@ import app.models  # noqa: F401
 from app.core.config import AppEnv, Settings
 from app.core.database import Base
 from app.models import BenchmarkSnapshotRecord
+from app.performance.benchmark_evidence import BenchmarkEvidencePoint
 from app.performance.service import PerformanceService
+
+
+def benchmark_provenance(at: datetime, value: float) -> dict:
+    return BenchmarkEvidencePoint(
+        schema_version=1,
+        symbol="SPY",
+        series_id="SPY_AUD_TOTAL_RETURN_V1",
+        provider="ibkr",
+        source_document_sha256="a" * 64,
+        as_of=at,
+        available_at=at,
+        native_currency="AUD",
+        native_close=value,
+        native_total_return_index=value,
+        return_basis="TOTAL_RETURN_REINVESTED",
+        reporting_currency="AUD",
+        aud_per_native_unit=1.0,
+        fx_as_of=at,
+        fx_available_at=at,
+        fx_source="same_currency",
+        conversion_quality="ACTUAL",
+    ).model_dump(mode="json")
 
 
 @pytest_asyncio.fixture
@@ -40,6 +63,8 @@ async def test_benchmark_alignment_requires_persisted_marks(session: AsyncSessio
                 as_of=start,
                 price=500.0,
                 adjusted_close=500.0,
+                total_return_index=500.0,
+                provenance=benchmark_provenance(start, 500.0),
                 source="ibkr",
             ),
             BenchmarkSnapshotRecord(
@@ -47,6 +72,8 @@ async def test_benchmark_alignment_requires_persisted_marks(session: AsyncSessio
                 as_of=start + timedelta(days=1),
                 price=505.0,
                 adjusted_close=505.0,
+                total_return_index=505.0,
+                provenance=benchmark_provenance(start + timedelta(days=1), 505.0),
                 source="ibkr",
             ),
         ]
@@ -111,13 +138,19 @@ async def test_runtime_compares_identical_intervals_and_periods(session: AsyncSe
     ]:
         session.add(
             BenchmarkSnapshotRecord(
-                symbol="SPY", as_of=at, price=value, total_return_index=value, source="ibkr"
+                symbol="SPY",
+                as_of=at,
+                price=value,
+                total_return_index=value,
+                source="ibkr",
+                provenance=benchmark_provenance(at, value),
             )
         )
     await session.flush()
     svc = PerformanceService(session, settings=Settings(app_env=AppEnv.TEST))
     curve = [(friday, 100.0), (tuesday, 121.0)]
     svc._equity_curve = AsyncMock(return_value=curve)
+    svc._statement_evidence = AsyncMock(return_value=(None, {"reporting_currency": "AUD"}))
     result = await svc.returns_summary(friday - timedelta(days=1), tuesday)
     assert result["active_return"].value == pytest.approx(0.0)
     alignment = await svc._benchmark_alignment("SPY", curve)
@@ -137,7 +170,12 @@ async def test_utc_saturday_observation_uses_friday_session_benchmark(
     for at, value in [(thursday, 100.0), (friday_close, 121.0)]:
         session.add(
             BenchmarkSnapshotRecord(
-                symbol="SPY", as_of=at, price=value, total_return_index=value, source="ibkr"
+                symbol="SPY",
+                as_of=at,
+                price=value,
+                total_return_index=value,
+                source="ibkr",
+                provenance=benchmark_provenance(at, value),
             )
         )
     await session.flush()
@@ -149,7 +187,59 @@ async def test_utc_saturday_observation_uses_friday_session_benchmark(
         ),
     )
     svc._equity_curve = AsyncMock(return_value=[(thursday, 100.0), (saturday_mark, 121.0)])
+    svc._statement_evidence = AsyncMock(return_value=(None, {"reporting_currency": "AUD"}))
     result = await svc.returns_summary(thursday, saturday_mark)
     assert result["active_return"].value == pytest.approx(0.0)
     assert result["benchmark_alignment"]["portfolio_session_dates"] == ["2025-01-02", "2025-01-03"]
     assert result["benchmark_alignment"]["aligned_returns"][0][0] == saturday_mark
+
+
+@pytest.mark.asyncio
+async def test_price_only_legacy_rows_are_not_aud_total_return_evidence(
+    session: AsyncSession,
+) -> None:
+    start = datetime(2024, 1, 2, 21, 5, tzinfo=UTC)
+    for offset, value in [(0, 500.0), (1, 505.0)]:
+        session.add(
+            BenchmarkSnapshotRecord(
+                symbol="SPY",
+                as_of=start + timedelta(days=offset),
+                price=value,
+                adjusted_close=value,
+                source="ibkr",
+            )
+        )
+    await session.flush()
+    svc = PerformanceService(session, settings=Settings(app_env=AppEnv.TEST))
+    assert (
+        await svc._benchmark_alignment("SPY", [(start, 100.0), (start + timedelta(days=1), 101.0)])
+        is None
+    )
+
+
+@pytest.mark.asyncio
+async def test_unknown_portfolio_currency_disables_relative_performance(
+    session: AsyncSession,
+) -> None:
+    start = datetime(2024, 1, 2, 21, 5, tzinfo=UTC)
+    for offset, value in [(0, 100.0), (1, 101.0)]:
+        at = start + timedelta(days=offset)
+        session.add(
+            BenchmarkSnapshotRecord(
+                symbol="SPY",
+                as_of=at,
+                price=value,
+                total_return_index=value,
+                source="ibkr",
+                provenance=benchmark_provenance(at, value),
+            )
+        )
+    await session.flush()
+    svc = PerformanceService(session, settings=Settings(app_env=AppEnv.TEST))
+    svc._equity_curve = AsyncMock(return_value=[(start, 100.0), (start + timedelta(days=1), 101.0)])
+    result = await svc.returns_summary(start, start + timedelta(days=1))
+    assert result["active_return"] is None
+    assert result["excess_return"] is None
+    assert (
+        result["benchmark_alignment"]["currency_alignment"] == "BENCHMARK_AUD_PORTFOLIO_UNVERIFIED"
+    )

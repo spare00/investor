@@ -1,0 +1,117 @@
+{
+  "additionalProperties": false,
+  "properties": {
+    "schema_version": {
+      "const": 1,
+      "title": "Schema Version",
+      "type": "integer"
+    },
+    "symbol": {
+      "pattern": "^[A-Z0-9.^_-]{1,32}$",
+      "title": "Symbol",
+      "type": "string"
+    },
+    "series_id": {
+      "maxLength": 128,
+      "minLength": 1,
+      "title": "Series Id",
+      "type": "string"
+    },
+    "provider": {
+      "maxLength": 64,
+      "minLength": 1,
+      "title": "Provider",
+      "type": "string"
+    },
+    "source_document_sha256": {
+      "pattern": "^[a-f0-9]{64}$",
+      "title": "Source Document Sha256",
+      "type": "string"
+    },
+    "as_of": {
+      "format": "date-time",
+      "title": "As Of",
+      "type": "string"
+    },
+    "available_at": {
+      "format": "date-time",
+      "title": "Available At",
+      "type": "string"
+    },
+    "native_currency": {
+      "pattern": "^[A-Z]{3}$",
+      "title": "Native Currency",
+      "type": "string"
+    },
+    "native_close": {
+      "exclusiveMinimum": 0,
+      "title": "Native Close",
+      "type": "number"
+    },
+    "native_total_return_index": {
+      "exclusiveMinimum": 0,
+      "title": "Native Total Return Index",
+      "type": "number"
+    },
+    "return_basis": {
+      "const": "TOTAL_RETURN_REINVESTED",
+      "title": "Return Basis",
+      "type": "string"
+    },
+    "reporting_currency": {
+      "const": "AUD",
+      "title": "Reporting Currency",
+      "type": "string"
+    },
+    "aud_per_native_unit": {
+      "exclusiveMinimum": 0,
+      "title": "Aud Per Native Unit",
+      "type": "number"
+    },
+    "fx_as_of": {
+      "format": "date-time",
+      "title": "Fx As Of",
+      "type": "string"
+    },
+    "fx_available_at": {
+      "format": "date-time",
+      "title": "Fx Available At",
+      "type": "string"
+    },
+    "fx_source": {
+      "maxLength": 128,
+      "minLength": 1,
+      "title": "Fx Source",
+      "type": "string"
+    },
+    "conversion_quality": {
+      "enum": [
+        "ACTUAL",
+        "ESTIMATED"
+      ],
+      "title": "Conversion Quality",
+      "type": "string"
+    }
+  },
+  "required": [
+    "schema_version",
+    "symbol",
+    "series_id",
+    "provider",
+    "source_document_sha256",
+    "as_of",
+    "available_at",
+    "native_currency",
+    "native_close",
+    "native_total_return_index",
+    "return_basis",
+    "reporting_currency",
+    "aud_per_native_unit",
+    "fx_as_of",
+    "fx_available_at",
+    "fx_source",
+    "conversion_quality"
+  ],
+  "title": "BenchmarkEvidencePoint",
+  "type": "object"
+}

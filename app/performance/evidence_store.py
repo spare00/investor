@@ -41,6 +41,7 @@ async def interval_statement(
     if len(identities) != 1:
         return None, {**metadata, "reason": "missing_or_mixed_account_identity"}
     account, environment, currency = identities[0]
+    metadata["reporting_currency"] = currency
     if not account or environment not in {"paper", "live"} or currency != "AUD":
         return None, {**metadata, "reason": "account_environment_or_AUD_currency_unverified"}
     metadata.update(account_reference=account, broker_environment=environment)

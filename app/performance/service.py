@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from dataclasses import asdict, is_dataclass, replace
 from datetime import UTC, datetime, timedelta
-from math import isfinite, prod
+from math import prod
 from typing import Any
 from uuid import uuid4
 
@@ -35,6 +35,7 @@ from app.performance.agent_eval import (
     evaluate_agents,
     evaluate_agents_grouped,
 )
+from app.performance.benchmark_evidence import validated_aud_point
 from app.performance.benchmarks import load_and_align
 from app.performance.calibration import calibration_gap, expected_calibration_error
 from app.performance.cashflow_returns import flow_adjusted_returns
@@ -484,7 +485,8 @@ class PerformanceService:
             "session_quality": daily_series["metadata"],
             "benchmark_alignment": bench,
         }
-        if aligned:
+        if aligned and flow_quality.get("reporting_currency") == "AUD":
+            bench["currency_alignment"] = "AUD"
             out["excess_return"] = _annualization_guard(
                 excess_return(port_daily, aligned, benchmark_name=benchmark_name),
                 daily_series["metadata"],
@@ -528,8 +530,14 @@ class PerformanceService:
             session_dates=[row["session_date"] for row in daily_series["metadata"]["sessions"]],
         )
         b_rets = (
-            [r for _, r in bench["aligned_returns"]] if bench and bench["aligned_returns"] else []
+            [r for _, r in bench["aligned_returns"]]
+            if bench
+            and bench["aligned_returns"]
+            and flow_quality.get("reporting_currency") == "AUD"
+            else []
         )
+        if b_rets:
+            bench["currency_alignment"] = "AUD"
         observed_start = _as_utc(curve[0][0]) if curve else None
         observed_end = _as_utc(curve[-1][0]) if curve else None
         years = (
@@ -710,30 +718,22 @@ class PerformanceService:
         if not rows:
             return None
         series: dict[str, float] = {}
-        sources: set[str] = set()
-        value_kinds: set[str] = set()
+        chosen: dict[str, Any] = {}
         for row in rows:
             label = row.as_of.date().isoformat()
             if label not in observed_by_label or _as_utc(row.as_of) > observed_by_label[label]:
                 continue
-            if str(row.source).strip().lower() in {"", "fixture"}:
+            point = validated_aud_point(row, as_of=datetime.now(UTC))
+            if point is None:
                 continue
-            value = row.total_return_index
-            kind = "total_return_index"
-            if value is None:
-                value = row.adjusted_close
-                kind = "adjusted_close"
-            if value is None:
-                value = row.price
-                kind = "unadjusted_price"
-            if value is None or not isfinite(float(value)) or float(value) <= 0:
-                continue
-            series[row.as_of.date().isoformat()] = float(value)
-            sources.add(str(row.source))
-            value_kinds.add(kind)
-        # A total-return index and a price series have unrelated scales.
-        # Switching between them inside a comparison creates fictitious returns.
-        if len(series) < 2 or len(value_kinds) != 1:
+            if label in chosen and chosen[label].as_of == point.as_of and chosen[label] != point:
+                return None
+            chosen[label] = point
+            series[label] = point.aud_level
+        identities = {
+            (point.provider, point.series_id, point.native_currency) for point in chosen.values()
+        }
+        if len(series) < 2 or len(identities) != 1:
             return None
         aligned = load_and_align(benchmark_name, labelled_curve, source=series)
         if aligned["aligned_returns"] is not None:
@@ -750,9 +750,14 @@ class PerformanceService:
             )
         aligned["portfolio_session_dates"] = labels
         aligned["source"] = "benchmark_snapshots"
-        aligned["provider_sources"] = sorted(sources)
-        aligned["value_kinds"] = sorted(value_kinds)
-        aligned["currency_alignment"] = "UNVERIFIED"
+        aligned["provider_sources"] = sorted({point.provider for point in chosen.values()})
+        aligned["value_kinds"] = ["AUD_TOTAL_RETURN_REINVESTED"]
+        aligned["point_checksums"] = {label: point.checksum() for label, point in chosen.items()}
+        aligned["source_document_sha256"] = sorted(
+            {point.source_document_sha256 for point in chosen.values()}
+        )
+        aligned["benchmark_reporting_currency"] = "AUD"
+        aligned["currency_alignment"] = "BENCHMARK_AUD_PORTFOLIO_UNVERIFIED"
         aligned["session_alignment"] = "CALENDAR_DATE_ONLY"
         return aligned
 

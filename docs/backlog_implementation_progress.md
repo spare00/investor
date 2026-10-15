@@ -90,3 +90,10 @@
 - Codex 보완: 실제 CIO entry plan도 고정하고, 과거 종목/시각 추정만으로 provenance를 연결하지 못하도록 명시 decision link와 venue/time을 검증한다. 추정 decision 링크는 다음 호출에서도 권위 있는 연결로 바뀌지 않는다. SQL 시각 bound를 limit 전에 적용한다.
 - 과거 FIFO/decision 성과의 현재 watchlist fallback을 제거했다. 동결 provenance→명시 동결 trial→저장 policy/plan을 우선하며, 근거 없으면 unknown이다. legacy policy/trial은 진입 당시 고정됐다는 보장이 없어 별도 한계로 명시했다.
 - 관련 테스트 81개, 전체 lint/format 및 새 프로세스 application import 검증 통과. 운영 주문 정책은 변경하지 않았으며 배포·과거 데이터 보정도 실행하지 않았다. 상세 계약은 `docs/entry_provenance.md`.
+
+## 후속 10 — 05의 AUD·배당 재투자 증거 기준 및 명시적 수입
+
+- `BenchmarkEvidencePoint`와 검증 전용/명시 적용 CLI를 추가했다. 원본 hash·provider/series ID·native total-return level·배당 재투자 기준·동일 mark 시각의 실제 과거 FX·AUD 환산값·available_at을 보존한다. 기존 conflicting 행은 덮지 않으며 반복 수입은 멱등이다.
+- 운영 상대성과는 이 기준을 통과한 persisted AUD 총수익 지수만 사용한다. unverified adjusted/raw 가격, 추정 FX, 단위/series 변경, 상충 관측은 미제공한다. 계좌 자체 AUD 통화가 미확정이어도 상대성과를 계산하지 않는다. 소스 문서와 point checksum을 API에 반환한다.
+- 관련 테스트 136개, 전체 lint/format 통과. 계산 버전 1.4.0. 실제 historical total-return/FX 자료 수입은 아직 수행하지 않았으며 공급 자료가 없는 구간은 미제공이다.
+- equity chart의 native price 라인은 별도 진단 경로다. 화면에서 AUD 성과와 혼동되지 않게 하는 작업은 32에 남아 있다. 수입 계약은 `docs/benchmark_evidence.md`.
