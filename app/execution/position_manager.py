@@ -224,6 +224,8 @@ class PositionManager:
         fingerprint = {
             "equity": round(equity, 4),
             "cash": round(cash, 4),
+            "cash_by_currency": cash_by_currency,
+            "account_values": account.get("raw_account_values") or [],
             "positions": sorted(
                 [
                     [

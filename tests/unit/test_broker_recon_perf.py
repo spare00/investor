@@ -362,3 +362,20 @@ async def test_set_job_row_status_after_rollback(session: AsyncSession) -> None:
     ).scalar_one()
     assert saved.status == "skipped"
     assert saved.error and "CLOSING_WINDOW" in saved.error
+
+
+@pytest.mark.asyncio
+async def test_currency_evidence_change_writes_snapshot_even_if_nav_unchanged(
+    session: AsyncSession,
+) -> None:
+    settings = Settings(app_env="test", broker_provider="mock", starting_cash=50_000)
+    broker = MockBroker(starting_cash=50_000)
+    pm = PositionManager(session, settings=settings, broker=broker)
+    broker.account["cash_by_currency"] = {"USD": 1000.0, "AUD": -1500.0}
+    first = await pm.sync_from_broker()
+    broker.account["cash_by_currency"] = {"USD": 1100.0, "AUD": -1650.0}
+    second = await pm.sync_from_broker()
+    assert first["snapshot_written"] and second["snapshot_written"]
+    balances = list((await session.execute(select(AccountCurrencyBalanceSnapshot))).scalars())
+    assert len(balances) == 4
+    assert sorted(row.balance for row in balances) == [-1650.0, -1500.0, 1000.0, 1100.0]

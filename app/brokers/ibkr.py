@@ -663,15 +663,13 @@ class IbkrBroker:
                 return default
 
         equity = _val("NetLiquidation") or _val("EquityWithLoanValue")
-        cash = _val("TotalCashValue") or _val("CashBalance")
+        cash = _val("TotalCashValue") if "TotalCashValue" in summary else _val("CashBalance")
         buying_power = _val("BuyingPower") or _val("AvailableFunds")
         currency = self.settings.ibkr_default_currency or "USD"
         for tag in ("NetLiquidation", "TotalCashValue"):
             if tag in summary and summary[tag][1]:
                 currency = summary[tag][1]
                 break
-        if not cash_by_currency and currency:
-            cash_by_currency = {str(currency).upper(): cash}
         return {
             "id": account,
             "account_number": account,
@@ -683,6 +681,17 @@ class IbkrBroker:
             "base_currency": currency,
             "cash_by_currency": cash_by_currency,
             "cash_balance_rows": cash_balance_rows,
+            "raw_account_values": [
+                {
+                    "tag": str(row.tag),
+                    "currency": str(row.currency or "").upper(),
+                    "value": str(row.value),
+                    "broker_as_of": None,
+                }
+                for row in rows
+            ],
+            "account_evidence_version": 1,
+            "environment": "paper",
             "long_market_value": _val("GrossPositionValue"),
             "trading_blocked": False,
             "account_blocked": False,

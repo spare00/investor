@@ -261,3 +261,45 @@ async def test_ibkr_paper_ping_opt_in() -> None:
         assert out["account"]["equity"] is not None
     finally:
         await broker.disconnect()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("actual_balances", [False, True])
+async def test_account_cash_evidence_does_not_fabricate_currency_rows(
+    monkeypatch: pytest.MonkeyPatch, actual_balances: bool
+) -> None:
+    from types import SimpleNamespace
+    from unittest.mock import AsyncMock
+
+    from app.brokers.account_history import cash_balance_rows
+
+    broker = _paper_broker()
+    broker._ensure_connected = AsyncMock(return_value=object())
+    monkeypatch.setattr(broker, "_account_id", lambda _ib: "DUTEST")
+    rows = [
+        SimpleNamespace(tag="NetLiquidation", value="50000", currency="AUD"),
+        SimpleNamespace(tag="TotalCashValue", value="0", currency="AUD"),
+        SimpleNamespace(tag="ExchangeRate", value="1.5", currency="USD"),
+    ]
+    if actual_balances:
+        rows.extend(
+            [
+                SimpleNamespace(tag="CashBalance", value="1000", currency="USD"),
+                SimpleNamespace(tag="CashBalance", value="-1500", currency="AUD"),
+            ]
+        )
+    broker._account_summary_rows = AsyncMock(return_value=rows)
+    account = await broker.get_account()
+    assert account["cash"] == 0.0
+    assert account["account_evidence_version"] == 1
+    evidence = cash_balance_rows(account)
+    if actual_balances:
+        assert account["cash_by_currency"] == {"USD": 1000.0, "AUD": -1500.0}
+        assert all(not row["is_aggregate_fallback"] for row in evidence)
+    else:
+        assert account["cash_by_currency"] == {}
+        assert evidence[0]["source_tag"] == "TotalCashValue"
+        assert evidence[0]["is_aggregate_fallback"] is True
+    assert [row for row in account["raw_account_values"] if row["tag"] == "ExchangeRate"] == [
+        {"tag": "ExchangeRate", "currency": "USD", "value": "1.5", "broker_as_of": None}
+    ]

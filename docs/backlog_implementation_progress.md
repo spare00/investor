@@ -42,3 +42,10 @@
 - 전체 `ruff check app tests`, `ruff format --check app tests`, CI의 strict mypy 대상 3개 및 `git diff --check` 통과. 기존 린트/서식 정리는 별도 커밋 `d4cea21`로 분리했다.
 - 04·05는 여전히 부분 완료다. 외부 입출금 조정 TWR, 누락/휴일 구간의 일별 연율화 검증, US/AU 완료 세션 판정, 과거 AUD FX 및 배당 재투자 자료 공급이 남았다. 다음 우선순위는 02의 실제 NAV 대사 자료 연결과 03의 완료 세션 판정이다.
 - 배포, 운영 DB 적용, 주문·전략 정책 변경은 실행하지 않았다.
+
+## 후속 3 — 01의 aggregate 오분류와 원본 증거 누락 수정
+
+- IBKR의 통화별 `CashBalance`가 없을 때 `TotalCashValue`를 실제 통화잔고처럼 만들던 경로를 제거했다. 실제 통화 행과 합산 fallback을 분리하고, 실제 합산 현금 0도 보존한다.
+- 원본 계좌 summary의 tag/currency/value를 `raw_account_values`로 snapshot에 보존한다. broker 시각 미제공은 null이며 수집 시각과 혼동하지 않는다. 계좌 식별자는 원본 행에 중복 저장하지 않는다.
+- aggregate NAV·현금이 같아도 통화별 잔고/원본 계좌 값이 바뀌면 snapshot을 남긴다. 비유한 잔고값은 유효 잔고로 수집하지 않는다.
+- 검증: IBKR broker/잔고 대사/위험용 포트폴리오 테스트. 과거에 잘못 표시된 행을 임의로 재작성하거나 해당 자료로 FX 원인을 확정하지 않았다.

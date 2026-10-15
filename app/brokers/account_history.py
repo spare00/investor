@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from datetime import UTC, datetime
+from math import isfinite
 
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -24,7 +25,8 @@ def _as_of(value: object) -> datetime | None:
 
 def _number(value: object) -> float | None:
     try:
-        return float(str(value).replace(",", ""))
+        parsed = float(str(value).replace(",", ""))
+        return parsed if isfinite(parsed) else None
     except (TypeError, ValueError):
         return None
 
