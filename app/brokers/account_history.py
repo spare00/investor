@@ -92,7 +92,9 @@ async def persist_account_currency_balances(
     collected_at: datetime,
 ) -> list[AccountCurrencyBalanceSnapshot]:
     """Append raw broker cash evidence for a newly accepted portfolio snapshot."""
-    reference = redact_account_id(str(account.get("id") or account.get("account_number") or "unknown"))
+    reference = redact_account_id(
+        str(account.get("id") or account.get("account_number") or "unknown")
+    )
     broker_source = str(account.get("source") or "unknown")
     rows: list[AccountCurrencyBalanceSnapshot] = []
     for raw in cash_balance_rows(account):

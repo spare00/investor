@@ -1018,7 +1018,9 @@ def _review_pool_lines(facts: dict[str, Any]) -> dict[str, list[str]]:
     blocked = list(clips.get("blocked") or week.get("blocked") or [])
     wind = _regime_said((week.get("regimes") or [""])[0]) if week.get("regimes") else ""
     for tick in suggested[1:5]:
-        _append_line(out, "market_intelligence", _line("suggested", "market_intelligence", tick=tick))
+        _append_line(
+            out, "market_intelligence", _line("suggested", "market_intelligence", tick=tick)
+        )
         _append_line(out, "quant_strategist", _line("suggested", "quant_strategist", tick=tick))
         _append_line(out, "universe_manager", _line("suggested", "universe_manager", tick=tick))
     for tick in blocked[1:4]:
@@ -1051,7 +1053,9 @@ def _review_pool_lines(facts: dict[str, Any]) -> dict[str, list[str]]:
         _append_line(out, "macro_strategist", _line("week", "macro_strategist", wind=wind))
     if book.get("camp"):
         camp_wind = _regime_said((week.get("regimes") or ["중립"])[0])
-        _append_line(out, "macro_strategist", _line("week_camp", "macro_strategist", wind=camp_wind))
+        _append_line(
+            out, "macro_strategist", _line("week_camp", "macro_strategist", wind=camp_wind)
+        )
         _append_line(
             out, "universe_manager", _line("week_camp", "universe_manager", wind=camp_wind)
         )

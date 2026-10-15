@@ -327,9 +327,7 @@ def test_llm_overlay_keeps_the_draft_ticker() -> None:
     assert "CBA" in merged["cio"]
     assert "CBA" in merged["devils_advocate"]
     assert "BHP" not in merged["devils_advocate"]
-    kept = mod._merged_thoughts(
-        {"devils_advocate": "오늘 CBA는 보류야. 내가 말린 거야."}
-    )
+    kept = mod._merged_thoughts({"devils_advocate": "오늘 CBA는 보류야. 내가 말린 거야."})
     assert kept["devils_advocate"] == "오늘 CBA는 보류야. 내가 말린 거야."
 
 
@@ -486,8 +484,6 @@ def test_paraphrase_stamps_the_matching_turn_only() -> None:
     cio_replies = [t["reply"] for t in stamped if t.get("reply_who") == "cio"]
     assert para in cio_replies
     assert draft not in cio_replies
-    rejected = dialogue_threads(
-        facts, {"cio": "BHP는 내가 승인했는데, 반대해서 결국 못 샀어."}
-    )
+    rejected = dialogue_threads(facts, {"cio": "BHP는 내가 승인했는데, 반대해서 결국 못 샀어."})
     assert all("BHP" not in (t.get("reply") or "") for t in rejected)
     assert any(draft == t.get("reply") for t in rejected)

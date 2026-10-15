@@ -63,10 +63,9 @@ def test_fake_llm_alias() -> None:
 async def test_agent_records_prompt_hash_in_trace() -> None:
     from datetime import UTC, datetime
 
-    from app.schemas.market_intelligence import MarketIntelligenceInput
-
     # Empty stub forces validation failure → local rules fallback.
     from app.core.config import Settings
+    from app.schemas.market_intelligence import MarketIntelligenceInput
 
     agent = MarketIntelligenceAgent(
         llm=FakeLLMProvider({}),

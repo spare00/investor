@@ -65,9 +65,7 @@ async def test_sync_skips_unchanged_snapshot(session: AsyncSession) -> None:
         snaps[0].as_of,
     )
     assert summary["valuation"]["valuation_kind"] == "BROKER_MARK_TO_MARKET"
-    balances = list(
-        (await session.execute(select(AccountCurrencyBalanceSnapshot))).scalars().all()
-    )
+    balances = list((await session.execute(select(AccountCurrencyBalanceSnapshot))).scalars().all())
     assert len(balances) == 1
     assert balances[0].source_tag == "TotalCashValue"
     assert balances[0].is_aggregate_fallback is True
@@ -91,7 +89,9 @@ async def test_sync_preserves_actual_currency_balances_including_negative(
     balances = list(
         (
             await session.execute(
-                select(AccountCurrencyBalanceSnapshot).order_by(AccountCurrencyBalanceSnapshot.currency)
+                select(AccountCurrencyBalanceSnapshot).order_by(
+                    AccountCurrencyBalanceSnapshot.currency
+                )
             )
         )
         .scalars()

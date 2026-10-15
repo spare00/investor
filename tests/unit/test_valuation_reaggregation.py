@@ -160,9 +160,7 @@ async def test_dry_run_writes_nothing(session: AsyncSession) -> None:
 async def test_report_carries_version_bounds_and_evidence(session: AsyncSession) -> None:
     moment = WINDOW_START + timedelta(days=3)
     snapshots = await seed_snapshots(session, [moment])
-    report = await reaggregate_valuations(
-        session, start=WINDOW_START, end=WINDOW_END, apply=True
-    )
+    report = await reaggregate_valuations(session, start=WINDOW_START, end=WINDOW_END, apply=True)
 
     assert report["calculation_version"] == CALCULATION_VERSION
     assert report["portfolio_id"] == CANONICAL_PORTFOLIO_ID
@@ -187,12 +185,11 @@ async def test_report_carries_version_bounds_and_evidence(session: AsyncSession)
 @pytest.mark.asyncio
 async def test_report_claims_no_pnl_attribution(session: AsyncSession) -> None:
     await seed_snapshots(session, [WINDOW_START + timedelta(days=1)])
-    report = await reaggregate_valuations(
-        session, start=WINDOW_START, end=WINDOW_END, apply=True
-    )
+    report = await reaggregate_valuations(session, start=WINDOW_START, end=WINDOW_END, apply=True)
 
-    assert "pnl_components_not_reconstructed:realized_unrealized_fees_slippage_remain_zero" in (
-        report["notes"]
+    assert (
+        "pnl_components_not_reconstructed:realized_unrealized_fees_slippage_remain_zero"
+        in (report["notes"])
     )
     assert "not_p0_complete:nav_attribution_remains_outstanding" in report["notes"]
     serialised = json.dumps(report).lower()
@@ -213,9 +210,7 @@ async def test_report_claims_no_pnl_attribution(session: AsyncSession) -> None:
 async def test_apply_fills_missing_rows_from_snapshot_evidence(session: AsyncSession) -> None:
     moments = [WINDOW_START + timedelta(days=offset) for offset in (1, 2, 3)]
     snapshots = await seed_snapshots(session, moments)
-    report = await reaggregate_valuations(
-        session, start=WINDOW_START, end=WINDOW_END, apply=True
-    )
+    report = await reaggregate_valuations(session, start=WINDOW_START, end=WINDOW_END, apply=True)
 
     assert report["mode"] == "apply"
     assert report["repaired_count"] == 3
@@ -267,9 +262,7 @@ async def test_existing_canonical_values_are_not_rewritten(session: AsyncSession
     )
     await session.flush()
 
-    report = await reaggregate_valuations(
-        session, start=WINDOW_START, end=WINDOW_END, apply=True
-    )
+    report = await reaggregate_valuations(session, start=WINDOW_START, end=WINDOW_END, apply=True)
 
     assert report["existing_canonical_count"] == 1
     assert report["repaired_count"] == 1
@@ -290,9 +283,7 @@ async def test_snapshots_outside_bounds_are_untouched(session: AsyncSession) -> 
     after = WINDOW_END + timedelta(days=1)
     await seed_snapshots(session, [before, inside, after])
 
-    report = await reaggregate_valuations(
-        session, start=WINDOW_START, end=WINDOW_END, apply=True
-    )
+    report = await reaggregate_valuations(session, start=WINDOW_START, end=WINDOW_END, apply=True)
 
     assert report["source_snapshot_count"] == 1
     assert report["repaired_count"] == 1
@@ -304,9 +295,7 @@ async def test_snapshots_outside_bounds_are_untouched(session: AsyncSession) -> 
 @pytest.mark.asyncio
 async def test_bounds_are_inclusive_at_both_edges(session: AsyncSession) -> None:
     await seed_snapshots(session, [WINDOW_START, WINDOW_END])
-    report = await reaggregate_valuations(
-        session, start=WINDOW_START, end=WINDOW_END, apply=True
-    )
+    report = await reaggregate_valuations(session, start=WINDOW_START, end=WINDOW_END, apply=True)
     assert report["repaired_count"] == 2
     assert len(await canonical_rows(session)) == 2
 
@@ -318,9 +307,7 @@ async def test_duplicate_source_as_of_is_reported_not_double_written(
     moment = WINDOW_START + timedelta(days=1)
     await seed_snapshots(session, [moment, moment])
 
-    report = await reaggregate_valuations(
-        session, start=WINDOW_START, end=WINDOW_END, apply=True
-    )
+    report = await reaggregate_valuations(session, start=WINDOW_START, end=WINDOW_END, apply=True)
 
     assert report["duplicate_source_as_of_count"] == 1
     assert report["repaired_count"] == 1
@@ -344,9 +331,7 @@ async def test_load_is_bounded_and_truncation_is_reported(session: AsyncSession)
 
 @pytest.mark.asyncio
 async def test_truncated_apply_rejects_partial_range(session: AsyncSession) -> None:
-    await seed_snapshots(
-        session, [WINDOW_START + timedelta(days=offset) for offset in (1, 2, 3)]
-    )
+    await seed_snapshots(session, [WINDOW_START + timedelta(days=offset) for offset in (1, 2, 3)])
     with pytest.raises(ValueError, match="truncated_scan"):
         await reaggregate_valuations(
             session, start=WINDOW_START, end=WINDOW_END, max_source_rows=2, apply=True

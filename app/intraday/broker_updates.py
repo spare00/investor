@@ -175,9 +175,7 @@ class BrokerUpdateProcessor:
                             qty=quantity,
                             price=price,
                             executed_at=(
-                                event_ts
-                                if getattr(event_ts, "tzinfo", None)
-                                else datetime.now(UTC)
+                                event_ts if getattr(event_ts, "tzinfo", None) else datetime.now(UTC)
                             ),
                             raw_payload=raw,
                         )
