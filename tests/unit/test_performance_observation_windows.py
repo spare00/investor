@@ -21,12 +21,12 @@ def service_with_curve(curve: list[tuple[datetime, float]]) -> PerformanceServic
 
 @pytest.mark.asyncio
 async def test_cagr_uses_observed_span_instead_of_requested_window() -> None:
-    start = datetime(2024, 1, 2, tzinfo=UTC)
-    end = start + timedelta(days=365)
+    start = datetime(2024, 1, 2, 21, 5, tzinfo=UTC)
+    end = datetime(2025, 1, 2, 21, 5, tzinfo=UTC)
     svc = service_with_curve([(start, 100.0), (end, 110.0)])
     result = await svc.risk_summary(start - timedelta(days=300), end + timedelta(days=100))
     metric = result["cagr"]
-    assert metric.value == pytest.approx(1.1 ** (365.25 / 365) - 1)
+    assert metric.value == pytest.approx(1.1 ** (365.25 / 366) - 1)
     assert metric.period_start == start
     assert metric.period_end == end
     assert result["observed_start"] == start.isoformat()
@@ -36,7 +36,7 @@ async def test_cagr_uses_observed_span_instead_of_requested_window() -> None:
 @pytest.mark.asyncio
 @pytest.mark.parametrize("values", [[], [100.0]])
 async def test_cagr_is_unavailable_without_two_distinct_observations(values: list[float]) -> None:
-    start = datetime(2024, 1, 2, tzinfo=UTC)
+    start = datetime(2024, 1, 2, 21, 5, tzinfo=UTC)
     svc = service_with_curve([(start, value) for value in values])
     result = await svc.risk_summary(start, start + timedelta(days=365))
     assert result["cagr"].value is None
@@ -44,18 +44,28 @@ async def test_cagr_is_unavailable_without_two_distinct_observations(values: lis
 
 
 @pytest.mark.asyncio
-async def test_daily_and_intraday_drawdowns_use_separate_observations() -> None:
-    start = datetime(2024, 1, 2, tzinfo=UTC)
+async def test_daily_and_intraday_drawdowns_use_separate_observations(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    now = datetime(2024, 1, 5, 12, tzinfo=UTC)
+
+    class Clock(datetime):
+        @classmethod
+        def now(cls, tz=None):
+            return now
+
+    monkeypatch.setattr("app.performance.service.datetime", Clock)
+    start = datetime(2024, 1, 2, 21, 5, tzinfo=UTC)
     curve = [
         (start, 100.0),
-        (start + timedelta(days=1), 120.0),
-        (start + timedelta(days=1, hours=1), 60.0),
-        (start + timedelta(days=1, hours=2), 110.0),
+        (start + timedelta(days=1) - timedelta(hours=1), 120.0),
+        (start + timedelta(days=1) - timedelta(minutes=45), 60.0),
+        (start + timedelta(days=1), 110.0),
         (start + timedelta(days=2), 99.0),
-        (datetime.now(UTC), 55.0),  # Today's uncompleted mark belongs only to intraday.
+        (now, 55.0),  # Today's uncompleted mark belongs only to intraday.
     ]
     svc = service_with_curve(curve)
-    end = datetime.now(UTC)
+    end = now
     result = await svc.drawdowns(start, end)
     assert result["max_drawdown"].value == pytest.approx(-0.1)
     assert result["intraday_max_drawdown"].value == pytest.approx(55 / 120 - 1)
@@ -74,3 +84,21 @@ def test_observed_monotonic_curve_has_zero_drawdown() -> None:
     assert result.value == 0.0
     assert result.status == MetricStatus.AVAILABLE
     assert max_drawdown([(start, 100.0)]).value is None
+
+
+@pytest.mark.asyncio
+async def test_missing_session_suppresses_daily_annualization() -> None:
+    start = datetime(2024, 1, 2, 21, 5, tzinfo=UTC)
+    svc = service_with_curve(
+        [
+            (start, 100.0),
+            (start + timedelta(days=1), 102.0),
+            (start + timedelta(days=3), 101.0),  # Jan 4's completed mark is missing.
+        ]
+    )
+    result = await svc.risk_summary(start, start + timedelta(days=4))
+    assert result["session_quality"]["annualization_blocked_by"] == ["2024-01-04"]
+    for name in ("volatility", "sharpe", "sortino"):
+        assert result[name].value is None
+        assert result[name].status == MetricStatus.UNAVAILABLE
+    assert result["cagr"].value is not None  # The observed elapsed period is still known.

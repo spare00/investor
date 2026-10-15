@@ -246,7 +246,14 @@ class PositionManager:
             )
         ).scalar_one_or_none()
         last_fp = (last.payload or {}).get("fingerprint") if last is not None else None
-        if force_snapshot or last_fp != fingerprint:
+        last_at = last.as_of if last is not None else None
+        if last_at is not None and last_at.tzinfo is None:
+            last_at = last_at.replace(tzinfo=UTC)
+        heartbeat_due = (
+            last_at is None
+            or (now - last_at).total_seconds() >= self.settings.performance_snapshot_max_gap_seconds
+        )
+        if force_snapshot or heartbeat_due or last_fp != fingerprint:
             snap = PortfolioSnapshot(
                 id=uuid4(),
                 as_of=now,

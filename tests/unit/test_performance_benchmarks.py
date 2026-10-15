@@ -101,7 +101,7 @@ async def test_relative_returns_do_not_mix_index_and_price_scales(session: Async
 
 @pytest.mark.asyncio
 async def test_runtime_compares_identical_intervals_and_periods(session: AsyncSession) -> None:
-    friday = datetime(2024, 1, 5, 6, tzinfo=UTC)
+    friday = datetime(2024, 1, 5, 21, 5, tzinfo=UTC)
     tuesday = friday + timedelta(days=4)
     for at, value in [
         (friday - timedelta(days=1), 50.0),
@@ -125,3 +125,31 @@ async def test_runtime_compares_identical_intervals_and_periods(session: AsyncSe
     assert alignment["aligned_returns"][0][1] == pytest.approx(0.21)
     assert alignment["period_return"].value == pytest.approx(0.21)
     assert alignment["period_return"].period_start == friday
+
+
+@pytest.mark.asyncio
+async def test_utc_saturday_observation_uses_friday_session_benchmark(
+    session: AsyncSession,
+) -> None:
+    thursday = datetime(2025, 1, 2, 21, 5, tzinfo=UTC)
+    friday_close = datetime(2025, 1, 3, 21, 0, tzinfo=UTC)
+    saturday_mark = datetime(2025, 1, 4, 0, 5, tzinfo=UTC)
+    for at, value in [(thursday, 100.0), (friday_close, 121.0)]:
+        session.add(
+            BenchmarkSnapshotRecord(
+                symbol="SPY", as_of=at, price=value, total_return_index=value, source="ibkr"
+            )
+        )
+    await session.flush()
+    svc = PerformanceService(
+        session,
+        settings=Settings(
+            app_env=AppEnv.TEST,
+            performance_close_window_minutes=360,
+        ),
+    )
+    svc._equity_curve = AsyncMock(return_value=[(thursday, 100.0), (saturday_mark, 121.0)])
+    result = await svc.returns_summary(thursday, saturday_mark)
+    assert result["active_return"].value == pytest.approx(0.0)
+    assert result["benchmark_alignment"]["portfolio_session_dates"] == ["2025-01-02", "2025-01-03"]
+    assert result["benchmark_alignment"]["aligned_returns"][0][0] == saturday_mark

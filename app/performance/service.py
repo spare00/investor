@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from dataclasses import asdict, is_dataclass
+from dataclasses import asdict, is_dataclass, replace
 from datetime import UTC, datetime, timedelta
 from math import isfinite
 from typing import Any
@@ -37,7 +37,6 @@ from app.performance.agent_eval import (
 )
 from app.performance.benchmarks import load_and_align
 from app.performance.calibration import calibration_gap, expected_calibration_error
-from app.performance.daily_marks import completed_daily_marks
 from app.performance.decision_eval import (
     DecisionAction,
     evaluate_decision,
@@ -66,7 +65,8 @@ from app.performance.risk import (
     sortino_ratio,
     tracking_error,
 )
-from app.performance.types import CALCULATION_VERSION, MetricResult
+from app.performance.session_marks import completed_session_marks
+from app.performance.types import CALCULATION_VERSION, MetricResult, MetricStatus
 from app.performance.valuation import build_portfolio_valuation, positions_from_snapshot_payload
 from app.performance.valuation_store import (
     CANONICAL_PORTFOLIO_ID,
@@ -123,6 +123,17 @@ def _as_utc(dt: datetime) -> datetime:
     if dt.tzinfo is None:
         return dt.replace(tzinfo=UTC)
     return dt.astimezone(UTC)
+
+
+def _annualization_guard(metric: MetricResult, metadata: dict[str, Any]) -> MetricResult:
+    if metadata["annualization_blocked_by"]:
+        return replace(
+            metric,
+            value=None,
+            status=MetricStatus.UNAVAILABLE,
+            data_quality="missing_completed_sessions_inside_observed_span",
+        )
+    return metric
 
 
 def _benchmark_for_venue(venue: str, settings: Settings) -> str:
@@ -408,20 +419,29 @@ class PerformanceService:
         benchmark_name: str = "SPY",
     ) -> dict[str, Any]:
         intraday_curve = await self._equity_curve(period_start, period_end)
-        curve = self._completed_daily_curve(intraday_curve)
+        daily_series = self._completed_daily_series(intraday_curve)
+        curve = daily_series["points"]
         rets = [r for _, r in daily_returns(curve)]
         port_daily = daily_returns(curve)
-        bench = await self._benchmark_alignment(benchmark_name, curve)
+        bench = await self._benchmark_alignment(
+            benchmark_name,
+            curve,
+            session_dates=[row["session_date"] for row in daily_series["metadata"]["sessions"]],
+        )
         aligned = bench["aligned_returns"] if bench else None
         out: dict[str, Any] = {
             "time_weighted_return": time_weighted_return(rets),
             "observation_count": len(rets),
             "intraday_observation_count": len(intraday_curve),
-            "series_frequency": "completed_local_daily",
+            "series_frequency": "completed_market_sessions",
+            "session_quality": daily_series["metadata"],
             "benchmark_alignment": bench,
         }
         if aligned:
-            out["excess_return"] = excess_return(port_daily, aligned, benchmark_name=benchmark_name)
+            out["excess_return"] = _annualization_guard(
+                excess_return(port_daily, aligned, benchmark_name=benchmark_name),
+                daily_series["metadata"],
+            )
             out["active_return"] = active_return(port_daily, aligned, benchmark_name=benchmark_name)
         else:
             out["excess_return"] = None
@@ -437,10 +457,15 @@ class PerformanceService:
         risk_free_rate: float = 0.0,
     ) -> dict[str, Any]:
         intraday_curve = await self._equity_curve(period_start, period_end)
-        curve = self._completed_daily_curve(intraday_curve)
+        daily_series = self._completed_daily_series(intraday_curve)
+        curve = daily_series["points"]
         rets = [r for _, r in daily_returns(curve)]
         dd = max_drawdown(curve)
-        bench = await self._benchmark_alignment(benchmark_name, curve)
+        bench = await self._benchmark_alignment(
+            benchmark_name,
+            curve,
+            session_dates=[row["session_date"] for row in daily_series["metadata"]["sessions"]],
+        )
         b_rets = (
             [r for _, r in bench["aligned_returns"]] if bench and bench["aligned_returns"] else []
         )
@@ -453,7 +478,7 @@ class PerformanceService:
         )
         start_eq = curve[0][1] if curve else 0.0
         end_eq = curve[-1][1] if curve else 0.0
-        return {
+        result = {
             "cagr": cagr(
                 start_eq, end_eq, years=years, period_start=observed_start, period_end=observed_end
             ),
@@ -469,7 +494,8 @@ class PerformanceService:
             "sortino": sortino_ratio(rets, risk_free_rate=risk_free_rate),
             "max_drawdown": dd,
             "intraday_max_drawdown": max_drawdown(intraday_curve),
-            "series_frequency": "completed_local_daily",
+            "series_frequency": "completed_market_sessions",
+            "session_quality": daily_series["metadata"],
             "observation_count": len(rets),
             "intraday_observation_count": len(intraday_curve),
             "observed_start": observed_start.isoformat() if observed_start else None,
@@ -488,10 +514,22 @@ class PerformanceService:
             if b_rets
             else None,
         }
+        for name in (
+            "volatility",
+            "sharpe",
+            "sortino",
+            "alpha",
+            "tracking_error",
+            "information_ratio",
+        ):
+            if isinstance(result.get(name), MetricResult):
+                result[name] = _annualization_guard(result[name], daily_series["metadata"])
+        return result
 
     async def drawdowns(self, period_start: datetime, period_end: datetime) -> dict[str, Any]:
         intraday_curve = await self._equity_curve(period_start, period_end)
-        curve = self._completed_daily_curve(intraday_curve)
+        daily_series = self._completed_daily_series(intraday_curve)
+        curve = daily_series["points"]
         periods = compute_drawdowns(curve)
         return {
             "periods": [
@@ -511,29 +549,44 @@ class PerformanceService:
             "intraday_current_drawdown": current_drawdown(intraday_curve),
             "intraday_observation_count": len(intraday_curve),
             "intraday_series_frequency": "raw_broker_observations",
-            "series_frequency": "completed_local_daily",
+            "series_frequency": "completed_market_sessions",
+            "session_quality": daily_series["metadata"],
         }
 
     def _completed_daily_curve(
         self, curve: list[tuple[datetime, float]]
     ) -> list[tuple[datetime, float]]:
-        return completed_daily_marks(
+        return self._completed_daily_series(curve)["points"]
+
+    def _completed_daily_series(self, curve: list[tuple[datetime, float]]) -> dict[str, Any]:
+        return completed_session_marks(
             curve,
-            timezone_name=self.settings.operator_timezone or "Australia/Brisbane",
             now=datetime.now(UTC),
+            venues=tuple(self.settings.enabled_venues),
+            close_window=timedelta(minutes=self.settings.performance_close_window_minutes),
         )
 
     async def _benchmark_alignment(
         self,
         benchmark_name: str,
         portfolio_curve: list[tuple[datetime, float]],
+        *,
+        session_dates: list[str] | None = None,
     ) -> dict[str, Any] | None:
         """Align only persisted benchmark evidence; never fall back to fixtures."""
         if len(portfolio_curve) < 2:
             return None
-        start = min(at for at, _ in portfolio_curve).replace(
-            hour=0, minute=0, second=0, microsecond=0
+        if session_dates is not None and len(session_dates) != len(portfolio_curve):
+            raise ValueError("benchmark_session_date_count_mismatch")
+        labels = session_dates or [at.date().isoformat() for at, _ in portfolio_curve]
+        labelled_curve = [
+            (datetime.fromisoformat(label).replace(tzinfo=UTC), value)
+            for label, (_, value) in zip(labels, portfolio_curve, strict=True)
+        ]
+        observed_by_label = dict(
+            zip(labels, [_as_utc(at) for at, _ in portfolio_curve], strict=True)
         )
+        start = min(at for at, _ in labelled_curve)
         end = max(at for at, _ in portfolio_curve)
         rows = list(
             (
@@ -554,6 +607,9 @@ class PerformanceService:
         sources: set[str] = set()
         value_kinds: set[str] = set()
         for row in rows:
+            label = row.as_of.date().isoformat()
+            if label not in observed_by_label or _as_utc(row.as_of) > observed_by_label[label]:
+                continue
             if str(row.source).strip().lower() in {"", "fixture"}:
                 continue
             value = row.total_return_index
@@ -573,7 +629,20 @@ class PerformanceService:
         # Switching between them inside a comparison creates fictitious returns.
         if len(series) < 2 or len(value_kinds) != 1:
             return None
-        aligned = load_and_align(benchmark_name, portfolio_curve, source=series)
+        aligned = load_and_align(benchmark_name, labelled_curve, source=series)
+        if aligned["aligned_returns"] is not None:
+            aligned["aligned_returns"] = [
+                (at, value)
+                for (at, _), (_, value) in zip(
+                    portfolio_curve[1:], aligned["aligned_returns"], strict=True
+                )
+            ]
+            aligned["period_return"] = replace(
+                aligned["period_return"],
+                period_start=portfolio_curve[0][0],
+                period_end=portfolio_curve[-1][0],
+            )
+        aligned["portfolio_session_dates"] = labels
         aligned["source"] = "benchmark_snapshots"
         aligned["provider_sources"] = sorted(sources)
         aligned["value_kinds"] = sorted(value_kinds)

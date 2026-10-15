@@ -379,3 +379,19 @@ async def test_currency_evidence_change_writes_snapshot_even_if_nav_unchanged(
     balances = list((await session.execute(select(AccountCurrencyBalanceSnapshot))).scalars())
     assert len(balances) == 4
     assert sorted(row.balance for row in balances) == [-1650.0, -1500.0, 1000.0, 1100.0]
+
+
+@pytest.mark.asyncio
+async def test_unchanged_account_still_records_valuation_heartbeat(session: AsyncSession) -> None:
+    from datetime import timedelta
+
+    settings = Settings(app_env="test", broker_provider="mock", starting_cash=50_000)
+    broker = MockBroker(starting_cash=50_000)
+    pm = PositionManager(session, settings=settings, broker=broker)
+    await pm.sync_from_broker()
+    last = (await session.execute(select(PortfolioSnapshot))).scalar_one()
+    last.as_of = datetime.now(UTC) - timedelta(minutes=6)
+    await session.flush()
+    result = await pm.sync_from_broker()
+    assert result["snapshot_written"] is True
+    assert len(list((await session.execute(select(PortfolioSnapshot))).scalars())) == 2

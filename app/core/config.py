@@ -51,6 +51,8 @@ class Settings(BaseSettings):
     # Database / Redis
     database_url: str = "postgresql+asyncpg://investor:investor@localhost:5432/investor"
     database_echo: bool = False
+    performance_close_window_minutes: int = Field(default=30, ge=1, le=360)
+    performance_snapshot_max_gap_seconds: int = Field(default=300, ge=30, le=1800)
     redis_url: str = "redis://localhost:6379/0"
 
     # Trading safety
