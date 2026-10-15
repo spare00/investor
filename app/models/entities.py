@@ -297,6 +297,33 @@ class PortfolioSnapshot(Base, TimestampMixin):
     payload: Mapped[dict[str, Any]] = mapped_column(JSONType, default=dict)
 
 
+class AccountCurrencyBalanceSnapshot(Base, TimestampMixin):
+    """Raw broker cash balance by account, currency, and source tag.
+
+    This is intentionally separate from the base-currency portfolio summary:
+    an aggregate ``TotalCashValue`` must never overwrite, hide, or offset a
+    real (including negative) currency balance.
+    """
+
+    __tablename__ = "account_currency_balance_snapshots"
+    __table_args__ = (
+        Index("ix_account_currency_balance_collected", "account_id_reference", "collected_at"),
+        Index("ix_account_currency_balance_currency", "currency", "collected_at"),
+    )
+
+    id: Mapped[uuid.UUID] = mapped_column(Uuid(as_uuid=True), primary_key=True, default=_uuid)
+    account_id_reference: Mapped[str] = mapped_column(String(128), nullable=False)
+    currency: Mapped[str] = mapped_column(String(8), nullable=False)
+    source_tag: Mapped[str] = mapped_column(String(64), nullable=False)
+    raw_value: Mapped[str] = mapped_column(String(128), nullable=False)
+    balance: Mapped[float] = mapped_column(Float, nullable=False)
+    is_aggregate_fallback: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
+    broker_as_of: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    collected_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+    source_snapshot_id: Mapped[uuid.UUID | None] = mapped_column(Uuid(as_uuid=True), nullable=True)
+    broker_source: Mapped[str | None] = mapped_column(String(64), nullable=True)
+
+
 class DailyPerformance(Base, TimestampMixin):
     __tablename__ = "daily_performance"
     __table_args__ = (UniqueConstraint("trade_date", name="uq_daily_performance_date"),)

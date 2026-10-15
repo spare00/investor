@@ -296,9 +296,13 @@ class PositionManager:
             # Import here to keep the broker sync module independent while the
             # intraday package is being initialised (it also imports this
             # manager).
+            from app.brokers.account_history import persist_account_currency_balances
             from app.performance.valuation_store import persist_broker_snapshot_valuation
 
             await persist_broker_snapshot_valuation(self.session, snap)
+            await persist_account_currency_balances(
+                self.session, account=account, snapshot=snap, collected_at=now
+            )
         else:
             snap = last
 

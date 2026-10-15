@@ -618,6 +618,16 @@ class IbkrBroker:
         rows = await self._account_summary_rows(ib, account)
         summary = self._summary_map_from_rows(rows)
         cash_by_currency = self._cash_by_currency_from_rows(rows)
+        cash_balance_rows = [
+            {
+                "tag": "CashBalance",
+                "currency": str(row.currency or "").upper(),
+                "value": str(row.value),
+                "broker_as_of": None,
+            }
+            for row in rows
+            if str(row.tag) == "CashBalance" and str(row.currency or "").strip()
+        ]
 
         def _val(tag: str, default: float = 0.0) -> float:
             raw = summary.get(tag)
@@ -648,6 +658,7 @@ class IbkrBroker:
             "currency": currency,
             "base_currency": currency,
             "cash_by_currency": cash_by_currency,
+            "cash_balance_rows": cash_balance_rows,
             "long_market_value": _val("GrossPositionValue"),
             "trading_blocked": False,
             "account_blocked": False,

@@ -15,7 +15,12 @@ from app.core.database import Base
 from app.execution.position_manager import PositionManager
 from app.execution.reconciliation import BrokerBook, ReconciliationService
 from app.intraday.broker_updates import BrokerUpdateProcessor
-from app.models import Order, PortfolioSnapshot, PortfolioValuationRecord
+from app.models import (
+    AccountCurrencyBalanceSnapshot,
+    Order,
+    PortfolioSnapshot,
+    PortfolioValuationRecord,
+)
 from app.performance.service import PerformanceService
 
 
@@ -58,6 +63,43 @@ async def test_sync_skips_unchanged_snapshot(session: AsyncSession) -> None:
         snaps[0].as_of,
     )
     assert summary["valuation"]["valuation_kind"] == "BROKER_MARK_TO_MARKET"
+    balances = list(
+        (await session.execute(select(AccountCurrencyBalanceSnapshot))).scalars().all()
+    )
+    assert len(balances) == 1
+    assert balances[0].source_tag == "TotalCashValue"
+    assert balances[0].is_aggregate_fallback is True
+
+
+@pytest.mark.asyncio
+async def test_sync_preserves_actual_currency_balances_including_negative(
+    session: AsyncSession,
+) -> None:
+    settings = Settings(app_env="test", broker_provider="mock", starting_cash=50_000)
+    broker = MockBroker(starting_cash=50_000)
+    broker.account.update(
+        {
+            "currency": "USD",
+            "cash_by_currency": {"USD": "1,000.25", "AUD": "-200.50"},
+            "source": "mock",
+        }
+    )
+    await PositionManager(session, settings=settings, broker=broker).sync_from_broker()
+
+    balances = list(
+        (
+            await session.execute(
+                select(AccountCurrencyBalanceSnapshot).order_by(AccountCurrencyBalanceSnapshot.currency)
+            )
+        )
+        .scalars()
+        .all()
+    )
+    assert [(row.currency, row.balance) for row in balances] == [
+        ("AUD", pytest.approx(-200.50)),
+        ("USD", pytest.approx(1000.25)),
+    ]
+    assert all(not row.is_aggregate_fallback for row in balances)
 
 
 @pytest.mark.asyncio

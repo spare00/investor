@@ -1,6 +1,7 @@
 """ORM model exports."""
 
 from app.models.entities import (
+    AccountCurrencyBalanceSnapshot,
     AgentCalibrationRecord,
     AgentEvaluationRecord,
     AgentOutcomeEvaluation,
@@ -73,6 +74,7 @@ __all__ = [
     "AgentEvaluationRecord",
     "AgentOutcomeEvaluation",
     "AgentReport",
+    "AccountCurrencyBalanceSnapshot",
     "AgentRun",
     "AlertRecordModel",
     "BenchmarkSnapshotRecord",
