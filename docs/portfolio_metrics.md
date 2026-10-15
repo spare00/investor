@@ -12,6 +12,8 @@ Performance returns, risk metrics, and drawdowns use the final mark of each comp
 
 Runtime relative-performance calculations use only persisted `benchmark_snapshots`; the development fixture series is never used by `PerformanceService`. If an aligned real series is unavailable, excess return, alpha, and related values remain unavailable rather than being replaced with a different period's data.
 
+`app.performance.nav_reconciliation` is the P0 NAV decomposition boundary. It accepts only amounts already converted into one reporting currency and records every absent component as `MISSING`; the difference between NAV movement and observed components remains an `unattributed_residual`, never an implied zero.
+
 Unique key: `(portfolio_id, as_of, valuation_kind)`.
 
 ## Current behavior
