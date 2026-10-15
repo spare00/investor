@@ -13,7 +13,7 @@
 | 04 | 구현·실자료 검증 대기 | `617c220`, `5e72241` 정확 subperiod TWR·일별 위험·unitized MDD. 실제 입출금/FX 명세 대사 남음. |
 | 05 | 부분 | `e932dff` AUD 배당 재투자·dated FX 증거 계약 및 runtime 검증. 실제 historical series 수입 남음. |
 | 06 | 부분 | `11f60a1` 현금/고정 80·20/직전 실제 venue 비중 모델 API. 실제 자료·비용 민감도·UI 남음. |
-| 07 | 진행 중 | 실제 비용/FIFO 경로 존재. Claude가 부분체결·후행 commission 멱등 수집 수정 중. 초기 lot·실제 과거 완전성 남음. |
+| 07 | 부분 | `1315370` 및 후속 제출/동기화 경로 보완으로 broker execution ID별 부분체결·후행 commission을 멱등 보존한다. 초기 lot·실제 과거/statement 완전성 검증은 남음. |
 | 08 | 부분 | `8ab8820` 제한된 멱등 canonical 재집계·누락 감지. 운영 재집계 적용/검증 남음. |
 | 09 | 부분 | `9286102` 결과 영속화·고정 분석 cutoff·신뢰도·환경 분리. 고정 전체 입력/SQL/offline replay 및 비 API 저장 남음. |
 | 10 | 부분 | `f556fe4` 실제 pipeline/validator 단계별 영속 관측. upstream screener 전체 모집단·broker ack/개별 fill 남음. |
@@ -176,3 +176,10 @@
 - checkout SHA/commit 시각과 operator-supplied artifact SHA를 별도 필드로 구분한다. OS process 시작·실제 deployment 시각은 관측하지 못했으므로 null/NOT_OBSERVED다. checkout HEAD를 로드된 빌드의 입증 자료로 취급하거나 commit 시각을 배포 시각으로 대체하지 않는다.
 - startup 실제 연결·비밀키 비노출·artifact 불일치/invalid·반복 저장/다른 시작 구분을 포함한 관련 50개 테스트 통과. 과거 구간의 candidate/호출/주문 cohort 분석은 남아 13은 부분이다. 이 코드는 아직 운영 프로세스에서 실행되지 않았다.
 - 초기 요약표를 현재 01~32 각각의 상태로 갱신했다. 이후 이력은 해당 과거 시점의 결과로 보존한다.
+
+## 후속 20 — 07의 실행별 부분체결·후행 commission 수집
+
+- `1315370`은 IBKR의 execution ID·실제 execution 시각·asset/commission 통화·수수료를 각 체결 행에 보존한다. 반복 poll은 중복 행을 만들지 않으며, 늦게 도착한 commission은 아직 미확정인 동일 execution에만 병합한다. commission 통화가 asset 통화와 다르면 FX 없이 FIFO 손익에 차감하지 않는다.
+- Claude Code의 격리 worktree 구현을 Codex가 검토·통합했다. 주문 제출 직후 FILLED 및 `OrderManager` 동기화도 polling과 같은 실행별 persistence를 사용한다. 따라서 명시적 fill 목록이 있으면 aggregate execution을 추가하지 않으며, 이후 poll과 충돌하거나 이중 집계하지 않는다. fill 상세가 없을 때만 broker가 명시한 filled quantity와 average price로 label된 aggregate fallback을 남긴다.
+- 전용 회귀는 부분체결 반복 poll, 지연 commission, 취소 전 체결, 통화 불일치 수수료, IBKR `UNSET_DOUBLE`, 제출/동기화 직후 fill, 이후 poll 멱등성을 포함한다. 관련 36개 테스트와 Ruff를 통과했고, 전체 unit 회귀는 두 묶음 합계 969 passed, 2 skipped였다.
+- 이 구현은 초기 lot을 복구하거나 과거 broker/statement 기록의 누락을 채우지 않는다. 운영 배포·과거 데이터 재작성·주문 정책 변경은 수행하지 않았다.

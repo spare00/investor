@@ -95,6 +95,11 @@ def _is_explicit_row(execution: Execution) -> bool:
     return payload.get("fill_source") == _EXPLICIT_SOURCE
 
 
+def empty_fill_result() -> dict[str, Any]:
+    """The "nothing to persist" shape returned by the fill-persistence helpers."""
+    return {"inserted": 0, "fees_updated": 0, "unknown": 0, "conflict": False, "explicit": False}
+
+
 def _same_execution(execution: Execution, parsed: dict[str, Any]) -> bool:
     """True when a legacy aggregate row describes exactly this one execution."""
     stored_id = str(execution.broker_execution_id or "").strip()
@@ -107,6 +112,234 @@ def _same_execution(execution: Execution, parsed: dict[str, Any]) -> bool:
     return abs(qty - parsed["qty"]) <= 1e-9 * max(1.0, abs(qty)) and abs(
         price - parsed["price"]
     ) <= 1e-9 * max(1.0, abs(price))
+
+
+def _normalize_fill(entry: Any, *, order_raw: dict[str, Any]) -> dict[str, Any] | None:
+    """One validated broker execution, or None when the details are unusable.
+
+    A fill is only usable with a broker execution id, a finite positive
+    quantity and price, and the broker's own execution instant. Submission
+    or observation time is never substituted here — a fill without a real
+    timestamp is reported unknown instead of being dated wrongly.
+    """
+    if not isinstance(entry, dict):
+        return None
+    execution_id = str(entry.get("execution_id") or entry.get("execId") or "").strip()
+    qty = _finite(entry.get("qty"))
+    price = _finite(entry.get("price"))
+    executed_at = _parse_executed_at(entry.get("executed_at"))
+    if not execution_id or qty is None or qty <= 0:
+        return None
+    if price is None or not is_sane_equity_price(price):
+        return None
+    if executed_at is None:
+        return None
+    currency = str(entry.get("currency") or order_raw.get("currency") or "").strip().upper()
+    commission_currency = str(entry.get("commission_currency") or "").strip().upper()
+    payload: dict[str, Any] = {
+        "fill_source": _EXPLICIT_SOURCE,
+        "execution_id": execution_id,
+        "qty": qty,
+        "price": price,
+        "currency": currency or None,
+        "venue": str(entry.get("venue") or order_raw.get("venue") or "").strip().upper() or None,
+        "exchange": str(entry.get("exchange") or order_raw.get("exchange") or "").strip().upper()
+        or None,
+        "account": str(entry.get("account") or order_raw.get("account") or "").strip() or None,
+        "timestamp_quality": "broker_execution",
+    }
+    commission = _finite(entry.get("commission"))
+    if commission is not None:
+        payload["commission"] = commission
+        payload["commission_currency"] = commission_currency or None
+    return {
+        "execution_id": execution_id,
+        "qty": qty,
+        "price": price,
+        "executed_at": executed_at,
+        "payload": payload,
+    }
+
+
+def _merge_known_fee(execution: Execution, parsed: dict[str, Any]) -> bool:
+    """Fold a later commission report into an existing fill.
+
+    A known fee is never replaced (no double counting, no silent restating)
+    and a known fee is never overwritten by a missing one.
+    """
+    incoming = parsed["payload"]
+    if "commission" not in incoming:
+        return False
+    stored = dict(execution.raw_payload or {})
+    if stored.get("commission") is not None:
+        return False
+    stored["commission"] = incoming["commission"]
+    stored["commission_currency"] = incoming.get("commission_currency")
+    stored["commission_source"] = "late_broker_report"
+    execution.raw_payload = stored
+    return True
+
+
+def _adopt_legacy_row(execution: Execution, parsed: dict[str, Any]) -> bool:
+    """Upgrade the one aggregate row that provably *is* this execution."""
+    stored = dict(execution.raw_payload or {})
+    changed = stored.get("fill_source") != _EXPLICIT_SOURCE
+    if changed:
+        superseded = execution.executed_at
+        merged = {**stored, **parsed["payload"]}
+        if stored.get("commission") is not None and "commission" not in parsed["payload"]:
+            merged["commission"] = stored.get("commission")
+            merged["commission_currency"] = stored.get("commission_currency")
+        merged["adopted_from_aggregate"] = True
+        if superseded is not None and superseded != parsed["executed_at"]:
+            merged["superseded_timestamp"] = superseded.isoformat()
+        execution.raw_payload = merged
+        execution.executed_at = parsed["executed_at"]
+        execution.broker_execution_id = parsed["execution_id"]
+        return True
+    return _merge_known_fee(execution, parsed)
+
+
+async def persist_explicit_broker_fills(
+    session: AsyncSession, row: Order, order_raw: dict[str, Any] | None
+) -> dict[str, Any]:
+    """Persist each explicit broker execution once, keyed by order + exec id.
+
+    Shared by the polling path and the immediate submission / status-sync
+    paths so one broker execution can only ever become one row, whichever
+    path observes it first. Idempotent: a repeated observation of the same
+    executions writes nothing. New executions are still recorded, and a
+    commission that arrives later lands on the fill it belongs to.
+    """
+    out = empty_fill_result()
+    raw = dict(order_raw or {})
+    entries = raw.get("fills")
+    if not isinstance(entries, list) or not entries:
+        return out
+    existing = list(
+        (await session.execute(select(Execution).where(Execution.order_id == row.id)))
+        .scalars()
+        .all()
+    )
+    out["explicit"] = any(_is_explicit_row(item) for item in existing)
+
+    parsed: list[dict[str, Any]] = []
+    seen: set[str] = set()
+    unknown = 0
+    for entry in entries:
+        item = _normalize_fill(entry, order_raw=raw)
+        if item is None:
+            unknown += 1
+            continue
+        if item["execution_id"] in seen:
+            continue  # same execution repeated inside one payload
+        seen.add(item["execution_id"])
+        parsed.append(item)
+    out["unknown"] = unknown
+    if unknown:
+        row.raw_payload = {
+            **(row.raw_payload or {}),
+            "execution_details_missing": True,
+            "unusable_broker_fills": unknown,
+        }
+    if not parsed:
+        return out
+
+    legacy = [item for item in existing if not _is_explicit_row(item)]
+    if legacy:
+        # A single aggregate row that is demonstrably this one execution can
+        # be upgraded in place. Anything else would either duplicate the
+        # quantity or silently drop it, so stop and ask for reconciliation.
+        if len(existing) == 1 and len(parsed) == 1 and _same_execution(legacy[0], parsed[0]):
+            if _adopt_legacy_row(legacy[0], parsed[0]):
+                out["fees_updated"] += 1
+            out["explicit"] = True
+            return out
+        row.status = InternalOrderState.RECONCILIATION_REQUIRED.value
+        row.raw_payload = {
+            **(row.raw_payload or {}),
+            "fill_reconciliation_required": True,
+            "fill_reconciliation": {
+                "reason": "aggregate_execution_conflicts_with_broker_fills",
+                "aggregate_rows": len(legacy),
+                "aggregate_qty": sum(float(item.qty or 0) for item in legacy),
+                "broker_fill_count": len(parsed),
+                "broker_fill_qty": sum(item["qty"] for item in parsed),
+                "broker_execution_ids": sorted(seen),
+                "observed_at": datetime.now(UTC).isoformat(),
+            },
+        }
+        out["conflict"] = True
+        return out
+
+    by_exec_id = {
+        str(item.broker_execution_id or "").strip(): item
+        for item in existing
+        if str(item.broker_execution_id or "").strip()
+    }
+    for item in parsed:
+        found = by_exec_id.get(item["execution_id"])
+        if found is not None:
+            if _merge_known_fee(found, item):
+                out["fees_updated"] += 1
+            continue
+        execution = Execution(
+            id=uuid4(),
+            order_id=row.id,
+            broker_execution_id=item["execution_id"],
+            symbol=row.symbol,
+            qty=item["qty"],
+            price=item["price"],
+            executed_at=item["executed_at"],
+            raw_payload=item["payload"],
+        )
+        session.add(execution)
+        by_exec_id[item["execution_id"]] = execution
+        out["inserted"] += 1
+    out["explicit"] = True
+    return out
+
+
+async def record_aggregate_fill(
+    session: AsyncSession, row: Order, remote: Any, *, event_ts: Any
+) -> bool:
+    """Legacy path: brokers that report only ``filled_qty`` + average price.
+
+    Both must be explicitly present — the order's requested quantity is not
+    evidence that it traded. The timestamp is tagged because it is the
+    submission/observation instant, not a real execution time. Returns True
+    when a row was written.
+    """
+    already_recorded = (
+        await session.execute(select(Execution.id).where(Execution.order_id == row.id).limit(1))
+    ).first()
+    if already_recorded is not None:
+        return False
+    raw = dict(getattr(remote, "raw", None) or {})
+    execution_id = raw.get("execution_id") or raw.get("execId")
+    quantity = _finite(getattr(remote, "filled_qty", None))
+    price = _finite(getattr(remote, "avg_fill_price", None))
+    if quantity is None or quantity <= 0 or price is None or not is_sane_equity_price(price):
+        row.raw_payload = {**(row.raw_payload or {}), "execution_details_missing": True}
+        return False
+    stamped = event_ts if getattr(event_ts, "tzinfo", None) else datetime.now(UTC)
+    session.add(
+        Execution(
+            id=uuid4(),
+            order_id=row.id,
+            broker_execution_id=str(execution_id) if execution_id else None,
+            symbol=row.symbol,
+            qty=quantity,
+            price=price,
+            executed_at=stamped,
+            raw_payload={
+                **raw,
+                "fill_source": "order_aggregate",
+                "timestamp_quality": "submission_or_observation",
+            },
+        )
+    )
+    return True
 
 
 class BrokerUpdateProcessor:
@@ -260,236 +493,16 @@ class BrokerUpdateProcessor:
             await self.session.flush()
         return out
 
-    def _normalize_fill(self, entry: Any, *, order_raw: dict[str, Any]) -> dict[str, Any] | None:
-        """One validated broker execution, or None when the details are unusable.
-
-        A fill is only usable with a broker execution id, a finite positive
-        quantity and price, and the broker's own execution instant. Submission
-        or observation time is never substituted here — a fill without a real
-        timestamp is reported unknown instead of being dated wrongly.
-        """
-        if not isinstance(entry, dict):
-            return None
-        execution_id = str(entry.get("execution_id") or entry.get("execId") or "").strip()
-        qty = _finite(entry.get("qty"))
-        price = _finite(entry.get("price"))
-        executed_at = _parse_executed_at(entry.get("executed_at"))
-        if not execution_id or qty is None or qty <= 0:
-            return None
-        if price is None or not is_sane_equity_price(price):
-            return None
-        if executed_at is None:
-            return None
-        currency = str(entry.get("currency") or order_raw.get("currency") or "").strip().upper()
-        commission_currency = str(entry.get("commission_currency") or "").strip().upper()
-        payload: dict[str, Any] = {
-            "fill_source": _EXPLICIT_SOURCE,
-            "execution_id": execution_id,
-            "qty": qty,
-            "price": price,
-            "currency": currency or None,
-            "venue": str(entry.get("venue") or order_raw.get("venue") or "").strip().upper()
-            or None,
-            "exchange": str(entry.get("exchange") or order_raw.get("exchange") or "")
-            .strip()
-            .upper()
-            or None,
-            "account": str(entry.get("account") or order_raw.get("account") or "").strip() or None,
-            "timestamp_quality": "broker_execution",
-        }
-        commission = _finite(entry.get("commission"))
-        if commission is not None:
-            payload["commission"] = commission
-            payload["commission_currency"] = commission_currency or None
-        return {
-            "execution_id": execution_id,
-            "qty": qty,
-            "price": price,
-            "executed_at": executed_at,
-            "payload": payload,
-        }
-
-    @staticmethod
-    def _merge_known_fee(execution: Execution, parsed: dict[str, Any]) -> bool:
-        """Fold a later commission report into an existing fill.
-
-        A known fee is never replaced (no double counting, no silent restating)
-        and a known fee is never overwritten by a missing one.
-        """
-        incoming = parsed["payload"]
-        if "commission" not in incoming:
-            return False
-        stored = dict(execution.raw_payload or {})
-        if stored.get("commission") is not None:
-            return False
-        stored["commission"] = incoming["commission"]
-        stored["commission_currency"] = incoming.get("commission_currency")
-        stored["commission_source"] = "late_broker_report"
-        execution.raw_payload = stored
-        return True
-
-    def _adopt_legacy_row(self, execution: Execution, parsed: dict[str, Any]) -> bool:
-        """Upgrade the one aggregate row that provably *is* this execution."""
-        stored = dict(execution.raw_payload or {})
-        changed = stored.get("fill_source") != _EXPLICIT_SOURCE
-        if changed:
-            superseded = execution.executed_at
-            merged = {**stored, **parsed["payload"]}
-            if stored.get("commission") is not None and "commission" not in parsed["payload"]:
-                merged["commission"] = stored.get("commission")
-                merged["commission_currency"] = stored.get("commission_currency")
-            merged["adopted_from_aggregate"] = True
-            if superseded is not None and superseded != parsed["executed_at"]:
-                merged["superseded_timestamp"] = superseded.isoformat()
-            execution.raw_payload = merged
-            execution.executed_at = parsed["executed_at"]
-            execution.broker_execution_id = parsed["execution_id"]
-            return True
-        return self._merge_known_fee(execution, parsed)
-
     async def persist_broker_fills(
         self, row: Order, remote: Any, *, mapped: InternalOrderState
     ) -> dict[str, Any]:
-        """Persist each explicit broker execution once, keyed by order + exec id.
-
-        Idempotent: a repeated poll of the same executions writes nothing. New
-        executions on an unchanged status are still recorded, and a commission
-        that arrives later lands on the fill it belongs to.
-        """
-        out: dict[str, Any] = {
-            "inserted": 0,
-            "fees_updated": 0,
-            "unknown": 0,
-            "conflict": False,
-            "explicit": False,
-        }
+        """Explicit broker executions for a fill-bearing remote status."""
         if mapped not in _FILL_BEARING:
-            return out
-        order_raw = dict(getattr(remote, "raw", None) or {})
-        entries = order_raw.get("fills")
-        if not isinstance(entries, list) or not entries:
-            return out
-        existing = list(
-            (await self.session.execute(select(Execution).where(Execution.order_id == row.id)))
-            .scalars()
-            .all()
-        )
-        out["explicit"] = any(_is_explicit_row(item) for item in existing)
-
-        parsed: list[dict[str, Any]] = []
-        seen: set[str] = set()
-        unknown = 0
-        for entry in entries:
-            item = self._normalize_fill(entry, order_raw=order_raw)
-            if item is None:
-                unknown += 1
-                continue
-            if item["execution_id"] in seen:
-                continue  # same execution repeated inside one payload
-            seen.add(item["execution_id"])
-            parsed.append(item)
-        out["unknown"] = unknown
-        if unknown:
-            row.raw_payload = {
-                **(row.raw_payload or {}),
-                "execution_details_missing": True,
-                "unusable_broker_fills": unknown,
-            }
-        if not parsed:
-            return out
-
-        legacy = [item for item in existing if not _is_explicit_row(item)]
-        if legacy:
-            # A single aggregate row that is demonstrably this one execution can
-            # be upgraded in place. Anything else would either duplicate the
-            # quantity or silently drop it, so stop and ask for reconciliation.
-            if len(existing) == 1 and len(parsed) == 1 and _same_execution(legacy[0], parsed[0]):
-                if self._adopt_legacy_row(legacy[0], parsed[0]):
-                    out["fees_updated"] += 1
-                out["explicit"] = True
-                return out
-            row.status = InternalOrderState.RECONCILIATION_REQUIRED.value
-            row.raw_payload = {
-                **(row.raw_payload or {}),
-                "fill_reconciliation_required": True,
-                "fill_reconciliation": {
-                    "reason": "aggregate_execution_conflicts_with_broker_fills",
-                    "aggregate_rows": len(legacy),
-                    "aggregate_qty": sum(float(item.qty or 0) for item in legacy),
-                    "broker_fill_count": len(parsed),
-                    "broker_fill_qty": sum(item["qty"] for item in parsed),
-                    "broker_execution_ids": sorted(seen),
-                    "observed_at": datetime.now(UTC).isoformat(),
-                },
-            }
-            out["conflict"] = True
-            return out
-
-        by_exec_id = {
-            str(item.broker_execution_id or "").strip(): item
-            for item in existing
-            if str(item.broker_execution_id or "").strip()
-        }
-        for item in parsed:
-            found = by_exec_id.get(item["execution_id"])
-            if found is not None:
-                if self._merge_known_fee(found, item):
-                    out["fees_updated"] += 1
-                continue
-            execution = Execution(
-                id=uuid4(),
-                order_id=row.id,
-                broker_execution_id=item["execution_id"],
-                symbol=row.symbol,
-                qty=item["qty"],
-                price=item["price"],
-                executed_at=item["executed_at"],
-                raw_payload=item["payload"],
-            )
-            self.session.add(execution)
-            by_exec_id[item["execution_id"]] = execution
-            out["inserted"] += 1
-        out["explicit"] = True
-        return out
+            return empty_fill_result()
+        return await persist_explicit_broker_fills(self.session, row, getattr(remote, "raw", None))
 
     async def _record_aggregate_fill(self, row: Order, remote: Any, *, event_ts: Any) -> None:
-        """Legacy path: brokers that report only ``filled_qty`` + average price.
-
-        Both must be explicitly present — the order's requested quantity is not
-        evidence that it traded. The timestamp is tagged because it is the
-        submission/observation instant, not a real execution time.
-        """
-        already_recorded = (
-            await self.session.execute(
-                select(Execution.id).where(Execution.order_id == row.id).limit(1)
-            )
-        ).first()
-        if already_recorded is not None:
-            return
-        raw = dict(getattr(remote, "raw", None) or {})
-        execution_id = raw.get("execution_id") or raw.get("execId")
-        quantity = _finite(getattr(remote, "filled_qty", None))
-        price = _finite(getattr(remote, "avg_fill_price", None))
-        if quantity is None or quantity <= 0 or price is None or not is_sane_equity_price(price):
-            row.raw_payload = {**(row.raw_payload or {}), "execution_details_missing": True}
-            return
-        stamped = event_ts if getattr(event_ts, "tzinfo", None) else datetime.now(UTC)
-        self.session.add(
-            Execution(
-                id=uuid4(),
-                order_id=row.id,
-                broker_execution_id=str(execution_id) if execution_id else None,
-                symbol=row.symbol,
-                qty=quantity,
-                price=price,
-                executed_at=stamped,
-                raw_payload={
-                    **raw,
-                    "fill_source": "order_aggregate",
-                    "timestamp_quality": "submission_or_observation",
-                },
-            )
-        )
+        await record_aggregate_fill(self.session, row, remote, event_ts=event_ts)
 
     async def _publish_fill_progress(
         self, row: Order, mapped: InternalOrderState, carried: dict[str, Any]

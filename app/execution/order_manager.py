@@ -18,7 +18,7 @@ from app.core.logging import get_logger
 from app.execution.safety_controls import TradingControls, trading_controls
 from app.execution.validation import ExecutionValidationResult, ValidatedOrderIntent
 from app.market.venues import resolve_venue
-from app.models import Execution, Order
+from app.models import Order
 from app.storage.repositories import SystemEventRepository
 
 logger = get_logger(__name__)
@@ -425,18 +425,8 @@ class OrderManager:
             except (TypeError, ValueError):
                 pass
 
-        if result.status == OrderStatus.FILLED and result.avg_fill_price is not None:
-            self.session.add(
-                Execution(
-                    id=uuid4(),
-                    order_id=row.id,
-                    symbol=intent.symbol,
-                    qty=result.filled_qty or intent.quantity,
-                    price=result.avg_fill_price,
-                    executed_at=datetime.now(UTC),
-                    raw_payload=result.raw or {},
-                )
-            )
+        if result.status == OrderStatus.FILLED:
+            await self._record_broker_fills(row, result, event_ts=result.submitted_at)
         await self.session.flush()
         logger.info(
             "order_submitted",
@@ -445,6 +435,36 @@ class OrderManager:
             status=row.status,
         )
         return row
+
+    async def _record_broker_fills(self, row: Order, result: Any, *, event_ts: Any) -> None:
+        """Record what the broker says traded, without inventing any of it.
+
+        The broker's own per-execution list is authoritative and is written
+        once per broker execution id, so the polling path
+        (``BrokerUpdateProcessor``) later sees the same executions already
+        stored instead of a conflicting order-level aggregate. Only a broker
+        that reports no usable fill list falls back to the single
+        clearly-labelled aggregate row, and only when it reported both a
+        filled quantity and an average price.
+        """
+        # Imported here: broker_updates imports this module for the shared
+        # working-order status vocabulary.
+        from app.intraday.broker_updates import (
+            persist_explicit_broker_fills,
+            record_aggregate_fill,
+        )
+
+        fills = await persist_explicit_broker_fills(self.session, row, getattr(result, "raw", None))
+        if fills["conflict"]:
+            logger.warning(
+                "order_fill_reconciliation_required",
+                order_id=str(row.id),
+                broker_order_id=row.broker_order_id,
+            )
+            return
+        if fills["explicit"]:
+            return
+        await record_aggregate_fill(self.session, row, result, event_ts=event_ts)
 
     async def cancel_order(self, order_id: UUID) -> Order:
         result = await self.session.execute(select(Order).where(Order.id == order_id))
@@ -542,18 +562,8 @@ class OrderManager:
                 row.status = new_status
                 row.raw_payload = {**(row.raw_payload or {}), "broker_sync": br.raw or {}}
                 updated += 1
-                if br.status == OrderStatus.FILLED and br.avg_fill_price is not None:
-                    self.session.add(
-                        Execution(
-                            id=uuid4(),
-                            order_id=row.id,
-                            symbol=row.symbol,
-                            qty=br.filled_qty or row.qty,
-                            price=br.avg_fill_price,
-                            executed_at=datetime.now(UTC),
-                            raw_payload=br.raw or {},
-                        )
-                    )
+                if br.status == OrderStatus.FILLED:
+                    await self._record_broker_fills(row, br, event_ts=br.submitted_at)
         await self.session.flush()
         logger.info(
             "orders_synced_from_broker",
