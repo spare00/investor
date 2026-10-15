@@ -26,7 +26,7 @@ Unique key: `(portfolio_id, as_of, valuation_kind)`.
 
 The returns, risk, drawdown and NAV reconciliation endpoints resolve one covering statement with a matching redacted account, paper/live environment and AUD base currency. Available-at timestamps and normalized checksums are verified; conflicting coverage is unavailable unless `evidence_checksum` explicitly selects one record. Without verified external-flow coverage, `time_weighted_return` is unavailable and `unadjusted_nav_return` is reported separately. Relative/risk metrics based on those unadjusted observations are flagged `UNRELIABLE`, not verified investment performance.
 
-With pre-flow NAV and actual historical conversion evidence, daily returns use exact subperiod TWR, CAGR uses that adjusted growth, and daily drawdowns use a unitized TWR curve. Intraday NAV drawdown remains a raw sampled account-value diagnostic. Statement components must declare `DISJOINT_NAV_COMPONENTS`; period PnL/FX needs explicit measurement bounds and cannot be assigned to shorter intervals. See `accounting_evidence.md` for the import contract. Calculation version: 1.4.0.
+With pre-flow NAV and actual historical conversion evidence, daily returns use exact subperiod TWR, CAGR uses that adjusted growth, and daily drawdowns use a unitized TWR curve. Intraday NAV drawdown remains a raw sampled account-value diagnostic. Statement components must declare `DISJOINT_NAV_COMPONENTS`; period PnL/FX needs explicit measurement bounds and cannot be assigned to shorter intervals. See `accounting_evidence.md` for the import contract. Calculation version: 1.5.0.
 
 ## Current behavior
 
@@ -54,3 +54,12 @@ This repairs canonical valuation coverage from raw broker NAV. It does not recov
 ## Verified benchmark basis
 
 Operational relative metrics require persisted `BenchmarkEvidencePoint` provenance declaring reinvested total returns, stable provider/series units, same-mark historical FX and AUD wealth levels. Native price or unverified adjusted-close rows remain unavailable. Source hashes and point checksums are exposed. Unknown portfolio currency disables relative metrics. Existing equity chart native price lines are a separate market-price diagnostic; The dashboard labels these as an unadjusted NAV/native-price diagnostic, shows each first available observation as its own base, and excludes them from verified relative performance. NAV can include external flows and native prices exclude AUD FX and reinvested distributions. The three comparison portfolios and full confidence presentation remain under backlog 32. See `benchmark_evidence.md` for validation-only and explicit import commands.
+
+
+### Persisted recalculation results
+
+`POST /performance/recalculate` stores the full JSON result, schema version, calculation cutoff, actual effective end, calculation code/config identity, observed equity count and completed-session gap ratio. `GET /performance/runs/{run_id}` reads that exact result without running calculations; legacy metadata-only rows explicitly have no recoverable result. Different intraday bounds, benchmarks and risk-free rates have separate in-process identities.
+
+Each service instance captures one aware `analysis_as_of`. Session completion, statement availability and benchmark availability use that same clock. Account valuation queries respect both the requested end and that cutoff, so a historical summary cannot silently show today's balance. Started/completed timestamps remain actual execution wall time. The API response uses the same serialization as storage.
+
+This is durable result retention, not a frozen-input replay. Database revision history, exact extraction SQL and an immutable full input export are not yet captured. The result declares `NOT_CAPTURED` and does not promise repeatable-read isolation in a caller-owned transaction. Calculation runtime paper/live mode is separate from historical broker environment, which comes from verified source identity or is `UNVERIFIED`. An unmeasured estimate ratio remains null with `NOT_MEASURED`, rather than a fabricated zero. Non-API callers must explicitly persist results; they do not acquire an automatic commit.

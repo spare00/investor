@@ -14,7 +14,11 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.core.config import get_settings
 from app.core.database import get_db_session
 from app.models import MetricCalculationRun, Order
-from app.performance.service import PerformanceService
+from app.performance.service import (
+    PerformanceService,
+    result_from_run_payload,
+    run_payload,
+)
 from app.providers.registry import list_providers
 
 router = APIRouter(tags=["performance"])
@@ -24,7 +28,7 @@ class RecalculateBody(BaseModel):
     period_start: datetime | None = None
     period_end: datetime | None = None
     benchmark: str | None = None
-    risk_free_rate: float | None = None
+    risk_free_rate: float | None = Field(default=None, allow_inf_nan=False)
 
 
 class EvaluateDecisionsBody(BaseModel):
@@ -273,18 +277,19 @@ async def performance_recalculate(
     start, end = _period(body.period_start, body.period_end)
     settings = get_settings()
     svc = _svc(session)
-    existing = svc.last_run_for_period(start, end)
-    if existing is not None:
-        return {"run_id": existing["run_id"], "status": "reused", "result": existing}
-
-    result = await svc.recalculate(
-        start,
-        end,
-        benchmark_name=body.benchmark or settings.primary_benchmark,
-        risk_free_rate=body.risk_free_rate
-        if body.risk_free_rate is not None
-        else settings.risk_free_rate_annual,
-    )
+    # No in-process reuse here: every request builds a fresh PerformanceService,
+    # so its cache is always empty. Durable reads go through GET /performance/runs.
+    try:
+        result = await svc.recalculate(
+            start,
+            end,
+            benchmark_name=body.benchmark or settings.primary_benchmark,
+            risk_free_rate=body.risk_free_rate
+            if body.risk_free_rate is not None
+            else settings.risk_free_rate_annual,
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
     run_row = MetricCalculationRun(
         id=UUID(result["run_id"]),
         metric_scope="portfolio",
@@ -295,11 +300,47 @@ async def performance_recalculate(
         status=result["status"],
         calculation_version=result["calculation_version"],
         records_processed=result.get("records_processed", 0),
-        payload={"sections": list(k for k in result if k not in {"run_id", "status"})},
+        payload=run_payload(result),
     )
     session.add(run_row)
     await session.commit()
-    return {"run_id": result["run_id"], "status": "completed", "result": result}
+    return {"run_id": result["run_id"], "status": "completed", "result": run_row.payload["result"]}
+
+
+@router.get("/performance/runs/{run_id}")
+async def performance_run(
+    run_id: UUID,
+    session: AsyncSession = Depends(get_db_session),
+) -> dict[str, Any]:
+    """Durable read of one persisted recalculate result — never recomputes."""
+    row = await session.get(MetricCalculationRun, run_id)
+    if row is None:
+        raise HTTPException(status_code=404, detail="performance_run_not_found")
+    payload = row.payload if isinstance(row.payload, dict) else {}
+    result = result_from_run_payload(payload)
+    response: dict[str, Any] = {
+        "run_id": str(row.id),
+        "metric_scope": row.metric_scope,
+        "period_start": row.period_start.isoformat() if row.period_start else None,
+        "period_end": row.period_end.isoformat() if row.period_end else None,
+        "started_at": row.started_at.isoformat() if row.started_at else None,
+        "completed_at": row.completed_at.isoformat() if row.completed_at else None,
+        "status": row.status,
+        "calculation_version": row.calculation_version,
+        "records_processed": row.records_processed,
+        "payload_schema_version": payload.get("schema_version"),
+    }
+    if result is None:
+        # Pre-schema rows only recorded section names; do not dress that up as a result.
+        response["result"] = None
+        response["result_availability"] = "UNAVAILABLE"
+        response["result_unavailable_reason"] = "legacy_metadata_only_payload"
+        response["legacy_payload"] = payload
+        return response
+    response["result"] = result
+    response["result_availability"] = "AVAILABLE"
+    response["source"] = "metric_calculation_runs"
+    return response
 
 
 @router.post("/performance/evaluate-decisions")

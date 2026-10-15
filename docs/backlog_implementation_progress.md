@@ -138,3 +138,10 @@
 
 - 전체 unit 회귀(소켓 파일 제외)에서 912 통과/1 실패/2 skip을 확인했다. 실패는 watchlist를 scalp→short로 바꿀 때 live exit horizon도 short로 바뀌길 기대한 기존 assertion이었다. 앞서 수정한 11·28의 보유 규칙과 충돌하므로 scalp horizon·max holding·overnight 금지 유지로 계약을 갱신했다.
 - universe/watchlist와 horizon 안정성 23개 재검증 통과. 기존 16개 baseline agent/workflow/보유 실패는 모두 해소됐다. 소켓 파일은 이 실행에서 제외했으므로 전체 CI 통과로 확대 표현하지 않는다.
+
+## 후속 17 — 09의 실제 결과 영속화와 고정 분석시각
+
+- Claude `claude/backlog-09-durable-results` 구현을 검토·통합했다. 재계산 API는 섹션 이름 대신 중첩 dataclass·시각·UUID 등을 안전하게 직렬화한 전체 결과를 저장한다. `/performance/runs/{run_id}`는 재계산 없이 원본 결과를 읽으며 legacy metadata-only 행은 미제공이다. 같은 날의 시간 구간·벤치마크·무위험 수익률을 cache key에서 구분한다.
+- Codex 보완: 최초 응답과 DB 저장/재조회 JSON을 동일하게 만들고, 분석시각을 service 생성 시 한 번 고정했다. 완료 세션·statement/benchmark available_at에 동일 시각을 적용한다. 과거 계좌 요약이 최신 전체 잔고를 표시하던 조회를 요청 기간/분석 cutoff로 제한했다. canonical/raw 두 경로를 검증했다.
+- 계산 버전 1.5.0. code/config 식별, 요청/실효 종료시각, 실제 관측 수와 완료 세션 결측 비율을 저장한다. 현재 계산 runtime mode와 원본 historical broker environment를 분리한다. 미관측 추정 비율, 고정 전체 입력 replay, caller transaction 격리는 확보됐다고 주장하지 않는다. CLI/workflow의 자동 결과 저장은 이번 범위에 포함하지 않았다.
+- 관련 53개 테스트와 전체 unit 회귀(소켓 파일 제외) 927 통과/2 skip, 전체 lint/format, CI strict mypy allowlist, 새 application import 통과. 09의 immutable 입력 추출·정확한 SQL·offline replay는 남아 있다. 실제 배포나 운영 자료 수정은 하지 않았다.

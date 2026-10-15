@@ -3,11 +3,15 @@
 from __future__ import annotations
 
 from collections import Counter
-from dataclasses import asdict, is_dataclass, replace
-from datetime import UTC, datetime, timedelta
-from math import prod
+from collections.abc import Mapping
+from dataclasses import fields as dataclass_fields
+from dataclasses import is_dataclass, replace
+from datetime import UTC, date, datetime, time, timedelta
+from decimal import Decimal
+from enum import Enum
+from math import isfinite, prod
 from typing import Any
-from uuid import uuid4
+from uuid import UUID, uuid4
 
 from sqlalchemy import delete, desc, select
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -78,26 +82,84 @@ from app.performance.valuation_store import (
     snapshot_id_from_valuation,
 )
 
+RUN_PAYLOAD_SCHEMA = "performance_run_result"
+RUN_PAYLOAD_SCHEMA_VERSION = 2
+
+
+def _json_key(key: Any) -> str:
+    """JSON object keys must be strings; keep the mapping deterministic."""
+    if isinstance(key, str):
+        return key
+    if isinstance(key, Enum):
+        return _json_key(key.value)
+    if isinstance(key, (datetime, date, time)):
+        return key.isoformat()
+    if isinstance(key, UUID):
+        return str(key)
+    if isinstance(key, tuple):
+        return ":".join(_json_key(part) for part in key)
+    return str(key)
+
 
 def _jsonable(value: Any) -> Any:
-    if isinstance(value, MetricResult) or (is_dataclass(value) and not isinstance(value, type)):
-        raw = asdict(value) if is_dataclass(value) else value.__dict__
-        out = {}
-        for k, v in raw.items():
-            if hasattr(v, "value") and not isinstance(v, (str, int, float, bool)):
-                out[k] = v.value
-            elif isinstance(v, datetime):
-                out[k] = v.isoformat()
-            else:
-                out[k] = v
-        return out
-    if isinstance(value, dict):
-        return {k: _jsonable(v) for k, v in value.items()}
-    if isinstance(value, list):
-        return [_jsonable(v) for v in value]
-    if hasattr(value, "value") and not isinstance(value, (str, int, float, bool)):
-        return value.value
-    return value
+    """Recursively convert a result tree into JSON-safe primitives.
+
+    Handles nested dataclasses, datetime/date/time, UUID, Enum, Decimal and
+    tuple/list/set/dict containers. Non-finite floats become ``None`` because
+    NaN/Infinity are not valid JSON and are rejected by jsonb.
+    """
+    if isinstance(value, Enum):
+        return _jsonable(value.value)
+    if value is None or isinstance(value, (str, bool, int)):
+        return value
+    if isinstance(value, float):
+        return value if isfinite(value) else None
+    if isinstance(value, (datetime, date, time)):
+        return value.isoformat()
+    if isinstance(value, timedelta):
+        return value.total_seconds()
+    if isinstance(value, UUID):
+        return str(value)
+    if isinstance(value, Decimal):
+        return _jsonable(float(value))
+    if is_dataclass(value) and not isinstance(value, type):
+        return {f.name: _jsonable(getattr(value, f.name)) for f in dataclass_fields(value)}
+    if isinstance(value, Mapping):
+        return {_json_key(k): _jsonable(v) for k, v in value.items()}
+    if isinstance(value, (set, frozenset)):
+        try:
+            ordered = sorted(value)
+        except TypeError:
+            ordered = list(value)
+        return [_jsonable(item) for item in ordered]
+    if isinstance(value, (list, tuple)):
+        return [_jsonable(item) for item in value]
+    if hasattr(value, "value"):
+        return _jsonable(value.value)
+    raise TypeError(f"Unsupported performance result type: {type(value).__name__}")
+
+
+def run_payload(result: Mapping[str, Any]) -> dict[str, Any]:
+    """Durable MetricCalculationRun.payload holding the full recalculate result."""
+    return {
+        "schema": RUN_PAYLOAD_SCHEMA,
+        "schema_version": RUN_PAYLOAD_SCHEMA_VERSION,
+        "result": _jsonable(dict(result)),
+    }
+
+
+def result_from_run_payload(payload: Any) -> dict[str, Any] | None:
+    """Return the stored result, or None when the row predates full persistence."""
+    if not isinstance(payload, Mapping):
+        return None
+    if payload.get("schema") != RUN_PAYLOAD_SCHEMA:
+        return None
+    if payload.get("schema_version") != RUN_PAYLOAD_SCHEMA_VERSION:
+        return None
+    result = payload.get("result")
+    if not isinstance(result, Mapping):
+        return None
+    return dict(result)
 
 
 def _decision_book_venue(
@@ -173,19 +235,57 @@ class PerformanceService:
         session: AsyncSession,
         *,
         settings: Settings | None = None,
+        analysis_as_of: datetime | None = None,
     ) -> None:
         self.session = session
         self.settings = settings or get_settings()
+        cutoff = analysis_as_of if analysis_as_of is not None else datetime.now(UTC)
+        if cutoff.tzinfo is None or cutoff.utcoffset() is None:
+            raise ValueError("analysis_as_of requires a timezone")
+        self.analysis_as_of = cutoff.astimezone(UTC)
         self._last_run: dict[str, Any] | None = None
         self._runs_by_key: dict[str, dict[str, Any]] = {}
 
-    def _period_key(self, period_start: datetime, period_end: datetime) -> str:
-        return f"{period_start.date().isoformat()}:{period_end.date().isoformat()}"
+    def _period_key(
+        self,
+        period_start: datetime,
+        period_end: datetime,
+        *,
+        benchmark_name: str,
+        risk_free_rate: float,
+    ) -> str:
+        """Full UTC bounds plus the inputs that change the numbers.
+
+        Date-only bounds collided for two same-day windows, and ignoring the
+        benchmark / risk-free rate handed back a result computed from other
+        inputs.
+        """
+        return "|".join(
+            (
+                _as_utc(period_start).isoformat(),
+                _as_utc(period_end).isoformat(),
+                str(benchmark_name or "").upper(),
+                repr(float(risk_free_rate or 0.0)),
+            )
+        )
 
     def last_run_for_period(
-        self, period_start: datetime, period_end: datetime
+        self,
+        period_start: datetime,
+        period_end: datetime,
+        *,
+        benchmark_name: str = "SPY",
+        risk_free_rate: float = 0.0,
     ) -> dict[str, Any] | None:
-        return self._runs_by_key.get(self._period_key(period_start, period_end))
+        """In-process cache lookup. Defaults mirror :meth:`recalculate`."""
+        return self._runs_by_key.get(
+            self._period_key(
+                period_start,
+                period_end,
+                benchmark_name=benchmark_name,
+                risk_free_rate=risk_free_rate,
+            )
+        )
 
     async def recalculate(
         self,
@@ -195,8 +295,17 @@ class PerformanceService:
         benchmark_name: str = "SPY",
         risk_free_rate: float = 0.0,
     ) -> dict[str, Any]:
+        from app.performance.reaggregation import validate_bounds
+
+        period_start, requested_end = validate_bounds(period_start, period_end)
+        period_end = min(requested_end, self.analysis_as_of)
+        if period_start > period_end:
+            raise ValueError("period_start is after analysis_as_of")
         run = {
             "run_id": str(uuid4()),
+            "analysis_as_of": self.analysis_as_of.isoformat(),
+            "effective_period_end": period_end.isoformat(),
+            "requested_period_end": requested_end.isoformat(),
             "period_start": period_start.isoformat(),
             "period_end": period_end.isoformat(),
             "calculation_version": CALCULATION_VERSION,
@@ -217,13 +326,72 @@ class PerformanceService:
         run["drawdowns"] = await self.drawdowns(period_start, period_end)
         run["trades"] = await self.trade_metrics(period_start, period_end)
         run["completed_at"] = datetime.now(UTC).isoformat()
+        run["reproducibility"] = self._run_context(run)
+        run["records_processed"] = run["portfolio_summary"].get("equity_points", 0)
         self._last_run = run
-        self._runs_by_key[self._period_key(period_start, period_end)] = run
+        self._runs_by_key[
+            self._period_key(
+                period_start,
+                requested_end,
+                benchmark_name=benchmark_name,
+                risk_free_rate=risk_free_rate,
+            )
+        ] = run
         return run
+
+    def _run_context(self, run: dict[str, Any]) -> dict[str, Any]:
+        """Disclose available evidence without asserting a frozen database replay."""
+        import hashlib
+        import json
+
+        from app.performance.entry_provenance import code_sha
+
+        config = _jsonable(
+            {
+                name: getattr(self.settings, name)
+                for name in (
+                    "enabled_venues",
+                    "performance_close_window_minutes",
+                    "operator_timezone",
+                    "primary_benchmark",
+                    "primary_benchmark_au",
+                    "position_lot_method",
+                )
+            }
+        )
+        digest = hashlib.sha256(
+            json.dumps(config, sort_keys=True, separators=(",", ":")).encode()
+        ).hexdigest()
+        returns = run.get("returns") or {}
+        session_quality = returns.get("session_quality") or {}
+        selected = session_quality.get("selected_count", 0)
+        missing = len(session_quality.get("missing_session_dates", []))
+        expected = selected + missing
+        flow = returns.get("external_flow_adjustment") or {}
+        return {
+            "analysis_as_of": self.analysis_as_of.isoformat(),
+            "code_sha": code_sha(),
+            "code_identity_note": "calculation process identity; not historical deployment proof",
+            "calculation_config": config,
+            "calculation_config_sha256": digest,
+            "calculation_runtime_mode": str(self.settings.trading_mode.value),
+            "historical_broker_environment": flow.get("broker_environment") or "UNVERIFIED",
+            "session_expected_completed": expected,
+            "session_selected": selected,
+            "session_missing": missing,
+            "session_missing_ratio": missing / expected if expected else None,
+            "estimate_ratio": None,
+            "estimate_ratio_status": "NOT_MEASURED",
+            "fixed_input_replay": "NOT_CAPTURED",
+            "database_snapshot_isolation": "CALLER_TRANSACTION_NOT_GUARANTEED",
+            "as_of_semantics": "availability gate; historical database revisions not restored",
+            "record_count_scope": "selected_equity_marks",
+        }
 
     async def _equity_curve(
         self, period_start: datetime, period_end: datetime
     ) -> list[tuple[datetime, float]]:
+        period_end = min(_as_utc(period_end), self.analysis_as_of)
         canonical = await self.session.execute(
             select(PortfolioValuationRecord)
             .where(PortfolioValuationRecord.portfolio_id == CANONICAL_PORTFOLIO_ID)
@@ -362,11 +530,14 @@ class PerformanceService:
         *,
         benchmark_name: str = "SPY",
     ) -> dict[str, Any]:
+        period_end = min(_as_utc(period_end), self.analysis_as_of)
         curve = await self._equity_curve(period_start, period_end)
         latest_valuation = await self.session.execute(
             select(PortfolioValuationRecord)
             .where(PortfolioValuationRecord.portfolio_id == CANONICAL_PORTFOLIO_ID)
             .where(PortfolioValuationRecord.valuation_kind == CANONICAL_VALUATION_KIND)
+            .where(PortfolioValuationRecord.as_of >= period_start)
+            .where(PortfolioValuationRecord.as_of <= period_end)
             .order_by(PortfolioValuationRecord.as_of.desc())
             .limit(1)
         )
@@ -382,7 +553,11 @@ class PerformanceService:
                 ).scalar_one_or_none()
         if snap is None:
             latest = await self.session.execute(
-                select(PortfolioSnapshot).order_by(PortfolioSnapshot.as_of.desc()).limit(1)
+                select(PortfolioSnapshot)
+                .where(PortfolioSnapshot.as_of >= period_start)
+                .where(PortfolioSnapshot.as_of <= period_end)
+                .order_by(PortfolioSnapshot.as_of.desc())
+                .limit(1)
             )
             snap = latest.scalar_one_or_none()
         valuation = None
@@ -663,7 +838,7 @@ class PerformanceService:
     def _completed_daily_series(self, curve: list[tuple[datetime, float]]) -> dict[str, Any]:
         return completed_session_marks(
             curve,
-            now=datetime.now(UTC),
+            now=self.analysis_as_of,
             venues=tuple(self.settings.enabled_venues),
             close_window=timedelta(minutes=self.settings.performance_close_window_minutes),
         )
@@ -677,7 +852,7 @@ class PerformanceService:
             self.session,
             start=_as_utc(curve[0][0]),
             end=_as_utc(curve[-1][0]),
-            as_of=datetime.now(UTC),
+            as_of=self.analysis_as_of,
             checksum=checksum,
         )
 
@@ -795,7 +970,7 @@ class PerformanceService:
             label = row.as_of.date().isoformat()
             if label not in observed_by_label or _as_utc(row.as_of) > observed_by_label[label]:
                 continue
-            point = validated_aud_point(row, as_of=datetime.now(UTC))
+            point = validated_aud_point(row, as_of=self.analysis_as_of)
             if point is None:
                 continue
             if label in chosen and chosen[label].as_of == point.as_of and chosen[label] != point:
@@ -834,18 +1009,14 @@ class PerformanceService:
         return aligned
 
     async def trade_metrics(self, period_start: datetime, period_end: datetime) -> dict[str, Any]:
-        from app.models import WatchlistSymbol
-
+        period_end = min(_as_utc(period_end), self.analysis_as_of)
         fills, skipped = await load_fill_records(self.session)
         ledger = reconstruct_fifo(fills)
         ledger.skipped_fills += skipped
         lifecycles = list((await self.session.execute(select(PositionLifecycle))).scalars().all())
-        wl = list((await self.session.execute(select(WatchlistSymbol))).scalars().all())
-        watchlist_hz = {r.symbol.upper(): str(r.horizon) for r in wl if r.symbol}
         return books_from_ledger(
             ledger,
             lifecycles=lifecycles,
-            watchlist_hz=watchlist_hz,
             period_start=period_start,
             period_end=period_end,
         )
