@@ -53,9 +53,18 @@ async def lifespan(_app: FastAPI) -> AsyncIterator[None]:
         backup_count=settings.log_backup_count,
     )
     mode = require_execution_allowed(settings)
+    from app.observability.runtime_identity import (
+        capture_runtime_identity,
+        persist_runtime_identity,
+    )
+
+    identity = capture_runtime_identity(settings)
+    _app.state.runtime_identity = identity
     try:
         factory = get_session_factory()
         async with factory() as session:
+            await persist_runtime_identity(session, identity)
+            await session.commit()
             recovery = await RecoveryService(session).run()
             logger.info(
                 "startup_recovery",
@@ -79,6 +88,7 @@ async def lifespan(_app: FastAPI) -> AsyncIterator[None]:
     TRADING_STATE.set(trading_state_value(trading_controls.snapshot().state.value))
     logger.info(
         "app_startup",
+        runtime_identity=identity,
         app_env=settings.app_env.value,
         trading_mode=mode.value,
         live_allowed=settings.is_live_trading_allowed(),
@@ -151,6 +161,7 @@ async def health() -> dict[str, Any]:
     gateway = await probe_ibkr_gateway(settings, use_cache=True)
     return {
         "status": "ok",
+        "runtime_identity": getattr(app.state, "runtime_identity", None),
         "version": "0.12.0",
         "env": settings.app_env.value,
         "trading_mode": require_execution_allowed(settings).value,
