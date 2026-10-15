@@ -14,7 +14,7 @@ from app.brokers.models import InternalOrderState, assert_order_transition
 from app.core.config import Settings, get_settings
 from app.execution.order_manager import WORKING_ORDER_STATUSES
 from app.intraday.events import IntradayEventBus
-from app.models import BrokerOrderEvent, Order
+from app.models import BrokerOrderEvent, Execution, Order
 
 _STATUS_MAP = {
     "new": InternalOrderState.ACCEPTED,
@@ -150,6 +150,43 @@ class BrokerUpdateProcessor:
             await self.session.flush()
             return "reconciliation"
         row.status = mapped.value
+        if mapped == InternalOrderState.FILLED:
+            # A broker poll can be the first place a locally-open order is
+            # observed as filled. Without this row the FIFO/performance path
+            # silently misses the trade. Preserve the broker payload so a
+            # commission supplied there reaches ``fill_from_execution``.
+            already_recorded = (
+                await self.session.execute(
+                    select(Execution.id).where(Execution.order_id == row.id).limit(1)
+                )
+            ).first()
+            if already_recorded is None:
+                raw = dict(getattr(remote, "raw", None) or {})
+                execution_id = raw.get("execution_id") or raw.get("execId")
+                quantity = float(getattr(remote, "filled_qty", 0.0) or row.qty)
+                price = float(getattr(remote, "avg_fill_price", 0.0) or 0.0)
+                if quantity > 0 and price > 0:
+                    self.session.add(
+                        Execution(
+                            id=uuid4(),
+                            order_id=row.id,
+                            broker_execution_id=str(execution_id) if execution_id else None,
+                            symbol=row.symbol,
+                            qty=quantity,
+                            price=price,
+                            executed_at=(
+                                event_ts
+                                if getattr(event_ts, "tzinfo", None)
+                                else datetime.now(UTC)
+                            ),
+                            raw_payload=raw,
+                        )
+                    )
+                else:
+                    row.raw_payload = {
+                        **(row.raw_payload or {}),
+                        "execution_details_missing": True,
+                    }
         await self.session.flush()
         etype = "ORDER_FILLED" if mapped == InternalOrderState.FILLED else "BROKER_ORDER_UPDATE"
         if mapped == InternalOrderState.PARTIALLY_FILLED:

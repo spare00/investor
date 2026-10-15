@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from datetime import UTC, datetime
 from uuid import uuid4
 
 import pytest
@@ -17,6 +18,7 @@ from app.execution.reconciliation import BrokerBook, ReconciliationService
 from app.intraday.broker_updates import BrokerUpdateProcessor
 from app.models import (
     AccountCurrencyBalanceSnapshot,
+    Execution,
     Order,
     PortfolioSnapshot,
     PortfolioValuationRecord,
@@ -131,6 +133,71 @@ async def test_poll_skips_unchanged_order_status(session: AsyncSession) -> None:
     out = await proc.poll_and_apply(remote_orders=[Remote()])
     assert out["updated"] == 0
     assert out["skipped_unchanged"] == 1
+
+
+@pytest.mark.asyncio
+async def test_broker_fill_poll_records_execution_and_commission(session: AsyncSession) -> None:
+    settings = Settings(app_env="test", broker_provider="mock")
+    row = Order(
+        id=uuid4(),
+        symbol="QQQ",
+        side="buy",
+        qty=2,
+        order_type="market",
+        status="ACCEPTED",
+        broker_order_id="filled-1",
+        idempotency_key=f"test-{uuid4()}",
+    )
+    session.add(row)
+    await session.flush()
+
+    class Remote:
+        broker_order_id = "filled-1"
+        status = type("S", (), {"value": "filled"})()
+        filled_qty = 2
+        avg_fill_price = 500.0
+        submitted_at = datetime(2026, 10, 15, 1, tzinfo=UTC)
+        raw = {"execution_id": "ibkr-exec-1", "commission": 1.25, "currency": "USD"}
+
+    proc = BrokerUpdateProcessor(session, settings=settings)
+    assert await proc.apply_remote_status(row, "filled", Remote()) == "updated"
+    executions = list((await session.execute(select(Execution))).scalars().all())
+    assert len(executions) == 1
+    assert executions[0].broker_execution_id == "ibkr-exec-1"
+    assert executions[0].raw_payload["commission"] == 1.25
+    assert await proc.apply_remote_status(row, "filled", Remote()) == "unchanged"
+    assert len(list((await session.execute(select(Execution))).scalars().all())) == 1
+
+
+@pytest.mark.asyncio
+async def test_broker_fill_without_price_is_marked_unknown_not_recorded(
+    session: AsyncSession,
+) -> None:
+    settings = Settings(app_env="test", broker_provider="mock")
+    row = Order(
+        id=uuid4(),
+        symbol="QQQ",
+        side="buy",
+        qty=2,
+        order_type="market",
+        status="ACCEPTED",
+        broker_order_id="filled-no-price",
+        idempotency_key=f"test-{uuid4()}",
+    )
+    session.add(row)
+    await session.flush()
+
+    class Remote:
+        status = type("S", (), {"value": "filled"})()
+        filled_qty = 2
+        avg_fill_price = None
+        submitted_at = datetime(2026, 10, 15, 1, tzinfo=UTC)
+        raw: dict[str, object] = {}
+
+    proc = BrokerUpdateProcessor(session, settings=settings)
+    assert await proc.apply_remote_status(row, "filled", Remote()) == "updated"
+    assert list((await session.execute(select(Execution))).scalars().all()) == []
+    assert row.raw_payload["execution_details_missing"] is True
 
 
 @pytest.mark.asyncio
