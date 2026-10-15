@@ -250,6 +250,21 @@ class IbkrBroker:
         from app.brokers.venue_orders import is_sane_equity_price
 
         raw_lmt = float(getattr(order, "lmtPrice", 0) or 0)
+        fills: list[dict[str, object]] = []
+        for fill in list(getattr(trade, "fills", None) or []):
+            execution = getattr(fill, "execution", None)
+            report = getattr(fill, "commissionReport", None)
+            commission = getattr(report, "commission", None)
+            fills.append(
+                {
+                    "execution_id": getattr(execution, "execId", None),
+                    "qty": getattr(execution, "shares", None),
+                    "price": getattr(execution, "price", None),
+                    "executed_at": str(getattr(execution, "time", "") or ""),
+                    "currency": getattr(report, "currency", None),
+                    "commission": commission,
+                }
+            )
         raw = {
             "order_id": order_id,
             "perm_id": perm_id,
@@ -264,7 +279,16 @@ class IbkrBroker:
             "qty": qty,
             "order_type": canonical_order_type(otype),
             "limit_price": raw_lmt if is_sane_equity_price(raw_lmt) else None,
+            "fills": fills,
         }
+        commissions: list[float] = []
+        for item in fills:
+            try:
+                commissions.append(float(item["commission"]))
+            except (KeyError, TypeError, ValueError):
+                pass
+        if fills and len(commissions) == len(fills):
+            raw["commission"] = sum(float(value) for value in commissions)
         return OrderResult(
             broker_order_id=broker_id,
             status=_map_status(str(status.status)),
