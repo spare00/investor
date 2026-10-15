@@ -14,6 +14,12 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.core.config import get_settings
 from app.core.database import get_db_session
 from app.models import MetricCalculationRun, Order
+from app.observability.sleeve_supply_store import (
+    MAX_FUNNEL_EVENTS,
+    MAX_OBSERVATION_ROWS,
+    MAX_ROSTER_ROWS,
+    sleeve_supply_report,
+)
 from app.performance.service import (
     PerformanceService,
     result_from_run_payload,
@@ -183,6 +189,37 @@ async def performance_entry_funnel(
         raise HTTPException(status_code=400, detail=str(exc)) from exc
 
 
+@router.get("/performance/sleeve-supply")
+async def performance_sleeve_supply(
+    period_start: datetime,
+    period_end: datetime,
+    staleness_multiple: float = Query(default=1.0, gt=0, le=100),
+    roster_limit: int = Query(default=MAX_ROSTER_ROWS, ge=1, le=MAX_ROSTER_ROWS),
+    observation_limit: int = Query(default=MAX_OBSERVATION_ROWS, ge=1, le=MAX_OBSERVATION_ROWS),
+    event_limit: int = Query(default=MAX_FUNNEL_EVENTS, ge=1, le=MAX_FUNNEL_EVENTS),
+    session: AsyncSession = Depends(get_db_session),
+) -> dict[str, Any]:
+    """Why each of the four sleeves did or did not have an entry candidate.
+
+    Read-only and replayable: given the same persisted rows and the same
+    bounds, the same report comes back. It changes no policy, places no
+    order and writes nothing.
+    """
+    try:
+        return await sleeve_supply_report(
+            session,
+            start=period_start,
+            end=period_end,
+            staleness_multiple=staleness_multiple,
+            settings=get_settings(),
+            roster_limit=roster_limit,
+            observation_limit=observation_limit,
+            event_limit=event_limit,
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+
 @router.get("/performance/exposure-usage")
 async def performance_exposure_usage(
     period_start: datetime,
@@ -202,6 +239,41 @@ async def performance_exposure_usage(
             end=min(requested_end, datetime.now(UTC)),
             max_age=timedelta(seconds=max_observation_age_seconds),
             limit=limit,
+        )
+        result["requested_period_end"] = requested_end.isoformat()
+        return result
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+
+@router.get("/performance/cash-sleeve-targets")
+async def performance_cash_sleeve_targets(
+    period_start: datetime,
+    period_end: datetime,
+    max_observation_age_seconds: int = Query(default=300, ge=1, le=1800),
+    persistent_deviation_seconds: int = Query(default=86400, ge=60, le=2592000),
+    limit: int = Query(default=10000, ge=1, le=50000),
+    funnel_limit: int = Query(default=2000, ge=1, le=10000),
+    session: AsyncSession = Depends(get_db_session),
+) -> dict[str, Any]:
+    """Read-only cash/sleeve deviation against the standing targets.
+
+    Measurement only: no order, size, target or allocation is changed, and no
+    alert is emitted — alert candidates are returned for the caller to read.
+    """
+    from app.performance.reaggregation import validate_bounds
+    from app.performance.sleeve_targets import cash_sleeve_targets_report
+
+    try:
+        start, requested_end = validate_bounds(period_start, period_end)
+        result = await cash_sleeve_targets_report(
+            session,
+            start=start,
+            end=min(requested_end, datetime.now(UTC)),
+            max_age=timedelta(seconds=max_observation_age_seconds),
+            persistent_deviation=timedelta(seconds=persistent_deviation_seconds),
+            limit=limit,
+            funnel_limit=funnel_limit,
         )
         result["requested_period_end"] = requested_end.isoformat()
         return result

@@ -18,10 +18,10 @@
 | 09 | 부분 | `9286102` 결과 영속화·고정 분석 cutoff·신뢰도·환경 분리. 고정 전체 입력/SQL/offline replay 및 비 API 저장 남음. |
 | 10 | 부분 | `f556fe4`, `989af5f` 실제 pipeline/validator와 broker ack·명시적 execution별 영속 관측. upstream screener 전체 모집단, 제출 실패 전 broker 결과와 aggregate-only poller detail은 남음. |
 | 11 | 부분 | `fabedee` watchlist 변경 시 live horizon/exit 제약 유지. 서로 다른 horizon 추가 진입 및 전체 경로/당시 버전 대조 남음. |
-| 12 | 조사·수정 대기 | 네 horizon 후보/필요 bar 공급의 단계별 재현과 원인 구분 남음. |
+| 12 | 부분 | 읽기 전용 `/performance/sleeve-supply`가 네 sleeve의 후보 부재·data 결손·분류 오류·조건 미충족을 재현 가능한 관측으로 구분. 현재 watchlist/mark와 LLM 이후 gate의 과거 완전 재현은 남음. |
 | 13 | 부분 | 앱 시작 identity를 향후 SystemEvent/health에 기록하도록 구현. 실제 배포/OS process 시작과 과거 9/23·10/7 cohort 원인 재현은 미확정. |
 | 14 | 부분 | `8ff33b6` 빈 LLM 응답 차단, cloud fail-closed/local 규칙 경계·0.50 휴리스틱 재현. 운영 fake 선택 경로 점검 남음. |
-| 15 | 구현 대기 | 현금/슬리브 목표 편차·미달 금액·원인·허용 예외/알림과 기간 측정 남음. |
+| 15 | 부분 | 읽기 전용 `/performance/cash-sleeve-targets`가 현금/슬리브 목표 편차·미달 금액·관측 기간·원인·예외·알림 후보를 반환. UI·실제 운영 자료 검증 및 alert delivery는 남음. |
 | 16 | 부분 | `533b4a5` fresh AUD inventory의 시간가중 gross/cash·관측 최대·자료 coverage API. 신규 위험·체결 금액·UI 남음. |
 | 17 | 조사·검증 대기 | AU 주문 단위 테스트는 존재하나 실제 배포·계약/권한·broker 거절·보호 상태 확인 남음. |
 | 18 | 조사·검증 대기 | 기존 reconciliation 경로를 실제 잔고/보호주문/외화 차입 증거와 대조하는 관측·보고 남음. |
@@ -190,3 +190,9 @@
 - order-level aggregate fill 또는 broker detail 부재는 execution으로 부풀리지 않는다. 제출 경로는 각각 aggregate/missing `UNOBSERVED` event로 남기며, poller가 aggregate-only 결과를 처음 본 경우에는 acknowledgement만 남기는 현재 관측 한계를 문서화했다.
 - 관측 event 구성 또는 저장 실패는 이미 발생한 broker action을 실패시키지 않는다. event builder를 보호된 기록 경계 안에서 실행하도록 수정했다.
 - Claude Code 산출물을 검토·통합했으며 broker 퍼널 전용 9개를 포함한 관련 51개 테스트와 Ruff를 통과했다. 전체 unit 회귀는 두 묶음 합계 978 passed, 2 skipped였다. upstream screener 모집단, broker 제출 실패 전 결과, aggregate-only poller의 execution-detail 관측은 여전히 10의 미완료 범위다.
+
+## 후속 22 — 12·15의 읽기 전용 공급·자본편차 진단
+
+- `/performance/sleeve-supply`는 현재 roster, 기간 내 persisted market snapshot, entry-funnel event만 SELECT해 scalp/day/short/medium 각각을 후보 부재·data 결손·분류 오류·재현 가능한 조건 미충족·replayable supply 통과로 구분한다. source별 상한과 truncation을 공개하며, LLM/market-regime/CIO 등 재현 불가 이후 gate는 통과로 추정하지 않는다.
+- `/performance/cash-sleeve-targets`는 reconciled AUD inventory와 entry 시점에 고정된 horizon만 사용해 20% cash target/10% floor와 각 sleeve의 20% target·5pp band 대비 금액·비중·미투자액·covered duration을 계산한다. stale/불완전 inventory와 미귀속 포지션은 0으로 만들지 않는다. alert는 read-only candidate이며 발신하지 않는다.
+- 두 구현 모두 주문·target·sizing·selection·alert state를 바꾸지 않는다. Claude Code의 격리 worktree 산출물을 충돌 검토해 통합했고, 전용 테스트 58개와 Ruff를 통과했다. 현재 watchlist의 과거 상태, 실제 운영 자료, UI·alert delivery 및 LLM 이후 전체 history replay는 남아 있다.

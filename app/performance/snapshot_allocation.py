@@ -2,14 +2,34 @@
 
 from __future__ import annotations
 
+from dataclasses import dataclass
 from datetime import UTC, datetime
 from math import isfinite
+from typing import Any
 
 from app.models import PortfolioSnapshot
 from app.performance.policy_comparisons import CASH
 
 
-def snapshot_index_weights(snapshot: PortfolioSnapshot) -> tuple[dict | None, dict]:
+@dataclass(frozen=True, slots=True)
+class InventoryPosition:
+    """One broker-reported holding, valued in AUD at the snapshot instant."""
+
+    symbol: str
+    venue: str
+    currency: str
+    quantity: float
+    market_value_aud: float
+
+
+def snapshot_inventory(snapshot: PortfolioSnapshot) -> tuple[dict[str, Any] | None, dict]:
+    """Per-position AUD inventory of a snapshot, or the reason it is unusable.
+
+    Every evidence gate lives here so that each reader of a snapshot applies
+    the same ones: AUD base currency, no borrow or short financing, a
+    position list that matches the recorded count, dated broker FX taken
+    within seconds of the mark, and a residual small enough to be rounding.
+    """
     payload = snapshot.payload or {}
     account = payload.get("account") or {}
     detail = {
@@ -36,7 +56,7 @@ def snapshot_index_weights(snapshot: PortfolioSnapshot) -> tuple[dict | None, di
     positions = payload.get("positions")
     if not isinstance(positions, list) or len(positions) != snapshot.open_positions:
         return unavailable("endpoint_inventory_missing_or_incomplete")
-    venue_values = {"US": 0.0, "AU": 0.0}
+    holdings: list[InventoryPosition] = []
     fx_evidence = []
     now = (
         snapshot.as_of.replace(tzinfo=UTC)
@@ -52,7 +72,7 @@ def snapshot_index_weights(snapshot: PortfolioSnapshot) -> tuple[dict | None, di
         if not isfinite(mv) or not isfinite(quantity) or mv < 0 or quantity < 0:
             return unavailable("invalid_or_short_inventory_financing_unsupported")
         currency, venue = position.get("currency"), position.get("venue")
-        if venue not in venue_values or not currency:
+        if venue not in {"US", "AU"} or not currency:
             return unavailable("position_currency_or_venue_unverified")
         rate = 1.0
         if currency != "AUD":
@@ -75,25 +95,61 @@ def snapshot_index_weights(snapshot: PortfolioSnapshot) -> tuple[dict | None, di
             except (ValueError, TypeError):
                 return unavailable("invalid_position_FX_evidence")
             fx_evidence.append({"currency": currency, "rate": rate, "as_of": observed.isoformat()})
-        venue_values[venue] += mv * rate
-    residual = equity - cash - sum(venue_values.values())
+        holdings.append(
+            InventoryPosition(
+                symbol=str(position.get("symbol") or "").upper(),
+                venue=str(venue),
+                currency=str(currency),
+                quantity=quantity,
+                market_value_aud=mv * rate,
+            )
+        )
+    residual = equity - cash - sum(item.market_value_aud for item in holdings)
     tolerance = 0.005 * (len(positions) + 2)
     if abs(residual) > tolerance:
         return unavailable("endpoint_inventory_does_not_reconcile_to_NAV")
     if cash + residual < 0:
         return unavailable("rounding_would_create_borrow")
     # A bounded reported-value rounding residual is assigned to cash and disclosed.
+    inventory = {
+        "equity_aud": equity,
+        "reported_cash_aud": cash,
+        "cash_aud": cash + residual,
+        "rounding_residual_aud": residual,
+        "positions": holdings,
+        "fx_evidence": fx_evidence,
+    }
+    # The detail stays JSON-safe; the typed holdings live on the inventory.
+    summary = {key: value for key, value in inventory.items() if key != "positions"}
+    return inventory, {
+        **detail,
+        "status": "AVAILABLE",
+        **summary,
+        "position_count": len(holdings),
+    }
+
+
+def snapshot_index_weights(snapshot: PortfolioSnapshot) -> tuple[dict | None, dict]:
+    inventory, detail = snapshot_inventory(snapshot)
+    if inventory is None:
+        return None, detail
+    equity = inventory["equity_aud"]
+    venue_values = {"US": 0.0, "AU": 0.0}
+    for item in inventory["positions"]:
+        venue_values[item.venue] += item.market_value_aud
     weights = {
         "SPY": venue_values["US"] / equity / 2,
         "QQQ": venue_values["US"] / equity / 2,
         "VAS": venue_values["AU"] / equity / 2,
         "IOZ": venue_values["AU"] / equity / 2,
-        CASH: (cash + residual) / equity,
+        CASH: inventory["cash_aud"] / equity,
     }
     return weights, {
-        **detail,
+        "snapshot_id": detail["snapshot_id"],
+        "as_of": detail["as_of"],
+        "basis": detail["basis"],
         "status": "AVAILABLE",
-        "rounding_residual_aud": residual,
-        "fx_evidence": fx_evidence,
+        "rounding_residual_aud": inventory["rounding_residual_aud"],
+        "fx_evidence": inventory["fx_evidence"],
         "weights": weights,
     }

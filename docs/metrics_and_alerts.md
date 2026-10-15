@@ -60,6 +60,17 @@ Clearing emergency stop auto-resolves open `trading.emergency_stop` alerts. Over
 
 Helpers live in `app/alerts/ops.py` (dedupe + cooldown via `AlertService`).
 
+## Report-only conditions (not emitters)
+
+`GET /performance/cash-sleeve-targets` returns `alerts.candidates` —
+`cash_below_floor`, `sleeve_above_band_ceiling`, `sleeve_below_target_persistently`,
+`cash_above_target_persistently` — with `delivery: NOT_EMITTED_READ_ONLY`. They are
+measurements of covered observed time for a human to read, not `AlertService` events:
+nothing is created, acknowledged, resolved, deduped or routed, and an empty list is not
+proof that no breach occurred. Conditions, allowed exceptions and the coverage caveats
+are in `docs/cash_sleeve_targets.md`. Wiring any of them into `app/alerts` is separate
+work and would need its own dedupe and cooldown.
+
 ## Not supported
 
 - PagerDuty/Opsgenie native integration
