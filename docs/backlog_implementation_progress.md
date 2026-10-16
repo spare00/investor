@@ -3,11 +3,11 @@
 원본: `docs/improvement_backlog_2026-10-15.md` (로컬 분석 문서로 gitignore 대상). 이 파일은 코드와 함께 보존하는 진행 기록이다.
 
 
-현재 구현 기준: `d3a6a13` (2026-10-16 Brisbane). 구현과 배포·실데이터·전진 검증을 구분한다. 마지막 전체 unit 회귀는 소켓 제외 1,072 통과/2 skip이다. 계산 버전은 1.5.0이다. 아래 표의 격리 worktree 산출물은 메인 통합·전체 회귀 전까지 구현 근거로 간주하지 않는다.
+현재 구현 기준: `a111248` (2026-10-16 Brisbane). 구현과 배포·실데이터·전진 검증을 구분한다. 마지막 전체 unit 회귀는 소켓 제외 1,072 통과/2 skip이다. 계산 버전은 1.5.0이다. 아래 표의 격리 worktree 산출물은 메인 통합·전체 회귀 전까지 구현 근거로 간주하지 않는다.
 
 | ID | 현재 상태 | 구현 근거 / 남은 완료 조건 |
 |---|---|---|
-| 01 | 부분 | `6c213a7` 실제 통화잔고와 aggregate 구분·raw tag 보존. accountValues 보완, 0015 적용 및 실제 수집 검증 남음. |
+| 01 | 부분 | `6c213a7` 실제 통화잔고와 aggregate 구분·raw tag 보존. 2026-10-16 운영 DB에 0015를 적용하고 재기동 뒤 실제 broker sync의 currency snapshot 저장을 확인했다. accountValues 원본 증거의 장기 수집/검증은 남음. |
 | 02 | 부분 | `d508572`, `5e72241` 동일 AUD 대사·statement 연결. 원본 statement 공급과 과거 무포지션 NAV 원인 규명 남음. |
 | 03 | 구현·운영 검증 대기 | `617c220` US/AU 달력·완료 세션·UTC 토요일·누락 처리. 실제 마감 mark 충족률/운영 적용 남음. |
 | 04 | 구현·실자료 검증 대기 | `617c220`, `5e72241` 정확 subperiod TWR·일별 위험·unitized MDD. 실제 입출금/FX 명세 대사 남음. |
@@ -19,7 +19,7 @@
 | 10 | 부분 | `f556fe4`, `989af5f` 실제 pipeline/validator와 broker ack·명시적 execution별 영속 관측. upstream screener 전체 모집단, 제출 실패 전 broker 결과와 aggregate-only poller detail은 남음. |
 | 11 | 부분 | `fabedee` watchlist 변경 시 live horizon/exit 제약 유지. 서로 다른 horizon 추가 진입 및 전체 경로/당시 버전 대조 남음. |
 | 12 | 부분 | 읽기 전용 `/performance/sleeve-supply`가 네 sleeve의 후보 부재·data 결손·분류 오류·조건 미충족을 재현 가능한 관측으로 구분. 현재 watchlist/mark와 LLM 이후 gate의 과거 완전 재현은 남음. |
-| 13 | 부분 | 앱 시작 identity를 SystemEvent/health에 기록. 2026-10-16 paper API 재기동·`/health` 실제 확인은 완료했지만 실제 배포/OS process 시작의 독립 증명과 과거 9/23·10/7 cohort 원인 재현은 미확정. |
+| 13 | 부분 | 앱 시작 identity를 SystemEvent/health에 기록. 2026-10-16 paper API 재기동·`/health` 실제 확인 및 intraday 복구 후 runtime 확인은 완료했지만 실제 배포/OS process 시작의 독립 증명과 과거 9/23·10/7 cohort 원인 재현은 미확정. |
 | 14 | 부분 | `8ff33b6` 빈 LLM 응답 차단, cloud fail-closed/local 규칙 경계·0.50 휴리스틱 재현. 운영 fake 선택 경로 점검 남음. |
 | 15 | 부분 | 읽기 전용 `/performance/cash-sleeve-targets`가 현금/슬리브 목표 편차·미달 금액·관측 기간·원인·예외·알림 후보를 반환. UI·실제 운영 자료 검증 및 alert delivery는 남음. |
 | 16 | 부분 | `533b4a5` fresh AUD inventory의 시간가중 gross/cash·관측 최대·자료 coverage API. 신규 위험·체결 금액·UI 남음. |
@@ -216,3 +216,11 @@
 - 실제 HTTP smoke test에서 `/execution/au-order-path`와 `/performance/sleeve-supply`는 정상 JSON을 반환했다. `/performance/cash-sleeve-targets`는 `UNAVAILABLE/no_verified_fresh_inventory`를 반환했다. 이는 현금/슬리브를 0으로 추정하지 않고, 최신 검증 inventory가 없음을 명시하는 기대 동작이다.
 - 다음 구현 재개 대상은 18이다. 격리 worktree `/Users/brkim/git/.claude-bridge-ddd376fa2e2a`의 `tests/unit/test_broker_reconciliation_monitor.py::test_a_changed_finding_is_recorded_as_a_new_diagnostic`가 현재 29 passed/1 failed다. 동일 finding의 status가 `MISMATCH`에서 `RECONCILED`로 바뀌면 immutable 새 diagnostic을 남기고, 완전히 같은 반복만 멱등 무시하도록 `broker_reconciliation` persistence를 수정한다. 수정 뒤 전용 pytest·Ruff, 관련 reconciliation/API 테스트, 전체 unit 회귀를 실행한 뒤에만 메인 통합한다.
 - Claude 재위임은 bridge 코드 자체가 아니라 간헐적인 `oauth2.googleapis.com` DNS `ENOTFOUND`에 막힐 수 있다. bridge는 `1b1a30d`까지 prompt delimiter·Bash allowlist·worktree `.venv`·절대 venv test command 정규화를 갖췄다. DNS가 정상화되면 위 P1-18의 좁은 regression-fix 작업부터 재개한다.
+
+## 후속 26 — intraday valuation 운영 복구
+
+- 반복되던 intraday 실패의 최초 원인은 운영 DB가 `0014_method_trials`에 머물러 `account_currency_balance_snapshots` 테이블이 없던 것이었다. broker sync가 currency-balance snapshot을 flush한 뒤 같은 세션으로 run 상태를 기록하면서, 원래의 `UndefinedTableError`가 후속 `PendingRollbackError`로 표시됐다.
+- 앱을 중지한 뒤 additive migration `0015_currency_balances`와 `0016_accounting_evidence`를 `alembic upgrade head`로 적용했다. 확인 결과는 `0016_accounting_evidence (head)`이며, 기존 이력 데이터를 재작성하거나 주문/전략 설정을 변경하지 않았다.
+- paper 앱을 재기동하고 `/health`에서 IBKR gateway reachable을 확인했다. 재기동 뒤 broker position sync가 currency snapshot을 정상 저장했고, 실제 `AU:intraday_eval_8`은 2026-10-16 01:18:10Z부터 01:20:26Z까지 실행되어 `completed`가 됐다. 이전의 missing-table/rollback 오류는 이 실행에서 재발하지 않았다.
+- 이 실행 중 local LLM의 손상된 JSON 응답 1회는 기존 fallback으로 처리됐으며 valuation DB 실패와 별개다. scheduler의 broker reconciliation도 `IN_SYNC`로 완료됐다.
+- 다음 재개 대상은 여전히 18이다. 또한 sync flush 실패가 발생했을 때 원인 예외를 보존하고 rollback 후 상태 기록을 하도록 하는 방어 코드/회귀 테스트는 Claude에 재위임했으나, 이번 시도는 Claude CLI가 결과 없이 종료해 변경을 받지 못했다. DNS/위임 응답이 회복되면 이 좁은 보강을 먼저 재위임하고, 그 후 18의 immutable diagnostic 회귀를 계속한다.
