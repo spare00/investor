@@ -25,6 +25,20 @@ from app.observability.au_order_path_store import (
     MAX_ORDER_ROWS,
     au_order_path_report,
 )
+from app.observability.broker_reconciliation import (
+    DEFAULT_MARKET_VALUE_TOLERANCE_PCT,
+    DEFAULT_QUANTITY_TOLERANCE,
+)
+from app.observability.broker_reconciliation_store import (
+    DEFAULT_LOOKBACK_SECONDS,
+    MAX_BALANCE_ROWS,
+    MAX_POSITION_ROWS,
+    broker_reconciliation_monitor_report,
+    persist_monitor_diagnostic,
+)
+from app.observability.broker_reconciliation_store import (
+    MAX_ORDER_ROWS as MAX_RECONCILIATION_ORDER_ROWS,
+)
 from app.risk import PortfolioRiskView
 from app.schemas.cio import CIODecision
 
@@ -174,7 +188,11 @@ async def list_reconciliation(session: AsyncSession = Depends(get_db_session)) -
 async def au_order_path(
     period_start: datetime,
     period_end: datetime,
-    order_limit: int = Query(default=MAX_ORDER_ROWS, ge=1, le=MAX_ORDER_ROWS),
+    order_limit: int = Query(
+        default=MAX_RECONCILIATION_ORDER_ROWS,
+        ge=1,
+        le=MAX_RECONCILIATION_ORDER_ROWS,
+    ),
     execution_limit: int = Query(default=MAX_EXECUTION_ROWS, ge=1, le=MAX_EXECUTION_ROWS),
     broker_event_limit: int = Query(default=MAX_BROKER_EVENT_ROWS, ge=1, le=MAX_BROKER_EVENT_ROWS),
     lifecycle_limit: int = Query(default=MAX_LIFECYCLE_ROWS, ge=1, le=MAX_LIFECYCLE_ROWS),
@@ -199,6 +217,66 @@ async def au_order_path(
         )
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+
+@router.get("/reconciliation/monitor")
+async def reconciliation_monitor(
+    lookback_seconds: int = Query(default=DEFAULT_LOOKBACK_SECONDS, ge=1, le=31 * 86_400),
+    max_evidence_age_seconds: float | None = Query(default=None, gt=0),
+    quantity_tolerance: float = Query(default=DEFAULT_QUANTITY_TOLERANCE, ge=0),
+    market_value_tolerance_pct: float = Query(default=DEFAULT_MARKET_VALUE_TOLERANCE_PCT, ge=0),
+    position_limit: int = Query(default=MAX_POSITION_ROWS, ge=1, le=MAX_POSITION_ROWS),
+    order_limit: int = Query(default=MAX_ORDER_ROWS, ge=1, le=MAX_ORDER_ROWS),
+    balance_limit: int = Query(default=MAX_BALANCE_ROWS, ge=1, le=MAX_BALANCE_ROWS),
+    session: AsyncSession = Depends(get_db_session),
+) -> dict[str, Any]:
+    """Whether persisted broker holdings, positions, protection and borrow evidence agree.
+
+    Read-only: it queries no broker, places no order, and writes nothing. It
+    reports disagreement and missing evidence; acting on either is an
+    operator decision, taken through the existing reconcile/cancel paths.
+    """
+    try:
+        return await broker_reconciliation_monitor_report(
+            session,
+            lookback_seconds=lookback_seconds,
+            max_evidence_age_seconds=max_evidence_age_seconds,
+            quantity_tolerance=quantity_tolerance,
+            market_value_tolerance_pct=market_value_tolerance_pct,
+            settings=get_settings(),
+            position_limit=position_limit,
+            order_limit=order_limit,
+            balance_limit=balance_limit,
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+
+@router.post("/reconciliation/monitor/record")
+async def record_reconciliation_monitor(
+    lookback_seconds: int = Query(default=DEFAULT_LOOKBACK_SECONDS, ge=1, le=31 * 86_400),
+    max_evidence_age_seconds: float | None = Query(default=None, gt=0),
+    session: AsyncSession = Depends(get_db_session),
+) -> dict[str, Any]:
+    """Run the same read and keep the result as a diagnostic ``SystemEvent``.
+
+    The only write is that diagnostic record, keyed by the finding so a
+    repeated run over unchanged rows appends nothing. Broker state, orders and
+    positions are untouched — this endpoint cannot repair a mismatch, only
+    record it.
+    """
+    try:
+        report = await broker_reconciliation_monitor_report(
+            session,
+            lookback_seconds=lookback_seconds,
+            max_evidence_age_seconds=max_evidence_age_seconds,
+            settings=get_settings(),
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    event_id = await persist_monitor_diagnostic(session, report)
+    await session.commit()
+    return {"event_id": event_id, "report": report}
 
 
 @router.post("/intents/build")

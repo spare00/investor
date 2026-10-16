@@ -24,7 +24,7 @@
 | 15 | 부분 | 읽기 전용 `/performance/cash-sleeve-targets`가 현금/슬리브 목표 편차·미달 금액·관측 기간·원인·예외·알림 후보를 반환. UI·실제 운영 자료 검증 및 alert delivery는 남음. |
 | 16 | 부분 | `533b4a5` fresh AUD inventory의 시간가중 gross/cash·관측 최대·자료 coverage API. 신규 위험·체결 금액·UI 남음. |
 | 17 | 부분 | 읽기 전용 `/execution/au-order-path`가 persisted AU 주문·execution·broker event·lifecycle 증거로 계약/거래소/통화/최종 주문형/broker 결과/보호 상태를 분리한다. 실제 배포·계약/권한·broker 거절·보호 상태 증거 확인은 남음. |
-| 18 | 격리 구현·결함 수정 대기 | Claude worktree에 읽기 전용 reconciliation monitor가 있으나 상태 전이 회귀 1건 실패(29 pass/1 fail)로 메인 미통합. 결함 수정·전용/전체 회귀 뒤 실제 잔고·보호주문·외화 차입 증거 대조가 남음. |
+| 18 | 부분 | 읽기 전용 `/execution/reconciliation/monitor`가 persisted broker 보유·application position·working 보호주문·통화별 차입 증거를 provenance와 함께 대조한다. 전용 30개 및 전체 unit 1,066 통과/2 skip 후 통합했다. 실제 운영 자료 대조, broker 측 보호주문 직접 확인, dual-listed venue 및 FX 검증은 남음. |
 | 19 | 구현·자료 대기 | 발표/수정 시점이 보존된 금리·물가·고용·신용 과거 경로 필요. 현재 macro collector는 stub뿐임. |
 | 20 | 구현 대기 | 금리 정책 국면과 위험 국면의 별도 상태·금리 변경 원인/예상 대비 변화 필요. |
 | 21 | 구현·검증 대기 | 이전 상태·새 증거·전환/유지/불확실성 및 시점별 상태 기억 필요. |
@@ -223,4 +223,10 @@
 - 앱을 중지한 뒤 additive migration `0015_currency_balances`와 `0016_accounting_evidence`를 `alembic upgrade head`로 적용했다. 확인 결과는 `0016_accounting_evidence (head)`이며, 기존 이력 데이터를 재작성하거나 주문/전략 설정을 변경하지 않았다.
 - paper 앱을 재기동하고 `/health`에서 IBKR gateway reachable을 확인했다. 재기동 뒤 broker position sync가 currency snapshot을 정상 저장했고, 실제 `AU:intraday_eval_8`은 2026-10-16 01:18:10Z부터 01:20:26Z까지 실행되어 `completed`가 됐다. 이전의 missing-table/rollback 오류는 이 실행에서 재발하지 않았다.
 - 이 실행 중 local LLM의 손상된 JSON 응답 1회는 기존 fallback으로 처리됐으며 valuation DB 실패와 별개다. scheduler의 broker reconciliation도 `IN_SYNC`로 완료됐다.
-- 다음 재개 대상은 여전히 18이다. 또한 sync flush 실패가 발생했을 때 원인 예외를 보존하고 rollback 후 상태 기록을 하도록 하는 방어 코드/회귀 테스트는 Claude에 재위임했으나, 이번 시도는 Claude CLI가 결과 없이 종료해 변경을 받지 못했다. DNS/위임 응답이 회복되면 이 좁은 보강을 먼저 재위임하고, 그 후 18의 immutable diagnostic 회귀를 계속한다.
+- 다음 재개 대상은 상태 전이 fix가 아니라 실제 persisted broker evidence의 전진 대조다. sync flush 실패에서 원인 예외를 보존하고 rollback 후 상태 기록을 하는 방어 코드도 별도 작업으로 남긴다.
+
+## 후속 27 — 18의 읽기 전용 보유·보호·차입 대사 관측 통합
+
+- 기존 `ReconciliationService`의 open-order 대조와 별도로, `/execution/reconciliation/monitor`는 persisted broker 보유·application position·working 보호주문·통화별 raw balance를 읽기 전용으로 대조한다. 증거 부재와 aggregate-only cash는 일치로 추정하지 않는다.
+- `POST /execution/reconciliation/monitor/record`는 보고서만 immutable `SystemEvent`로 기록한다. 동일 발견은 멱등이며, status·holding/protection/borrow 내용이 바뀌면 새 diagnostic이 남는다. 상태 전이 회귀는 fixture가 quantity만 복구하고 market value 불일치를 남긴 문제였고, 두 값을 모두 복구해 `MISMATCH`와 `RECONCILED` 두 행을 검증하도록 바로잡았다.
+- Claude Code 격리 산출물을 검토·통합했고, 전용 30개·Ruff 및 전체 unit 1,066 통과/2 skip을 독립 확인했다. 실제 운영 자료 대조, broker 측 보호주문 직접 확인, dual-listed venue 및 FX 검증은 남아 있다.
