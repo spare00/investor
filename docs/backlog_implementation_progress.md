@@ -24,7 +24,7 @@
 | 15 | 부분 | 읽기 전용 `/performance/cash-sleeve-targets`가 현금/슬리브 목표 편차·미달 금액·관측 기간·원인·예외·알림 후보를 반환. UI·실제 운영 자료 검증 및 alert delivery는 남음. |
 | 16 | 부분 | `533b4a5` fresh AUD inventory의 시간가중 gross/cash·관측 최대·자료 coverage API. 신규 위험·체결 금액·UI 남음. |
 | 17 | 부분 | 읽기 전용 `/execution/au-order-path`가 persisted AU 주문·execution·broker event·lifecycle 증거로 계약/거래소/통화/최종 주문형/broker 결과/보호 상태를 분리한다. 실제 배포·계약/권한·broker 거절·보호 상태 증거 확인은 남음. |
-| 18 | 부분 | 읽기 전용 `/execution/reconciliation/monitor`가 persisted broker 보유·application position·working 보호주문·통화별 차입 증거를 provenance와 함께 대조한다. 전용 30개 및 후속 전체 회귀를 통과했다. 2026-10-18 paper JPM 564주와 broker 보호 stop 564주가 일치하도록 교체하고 직접 확인했다. 통화별 현금 증거, dual-listed venue 및 FX 검증은 남음. |
+| 18 | 부분 | 읽기 전용 `/execution/reconciliation/monitor`가 persisted broker 보유·application position·working 보호주문·통화별 차입 증거를 provenance와 함께 대조한다. 전용 30개 및 후속 전체 회귀를 통과했다. 2026-10-18 paper JPM 564주/stop 564주와 AUD·USD 통화별 현금 증거를 직접 확인하고, 현재 monitor `RECONCILED`를 확인했다. dual-listed venue 및 FX 검증은 남음. |
 | 19 | 구현·자료 대기 | 발표/수정 시점이 보존된 금리·물가·고용·신용 과거 경로 필요. 현재 macro collector는 stub뿐임. |
 | 20 | 구현 대기 | 금리 정책 국면과 위험 국면의 별도 상태·금리 변경 원인/예상 대비 변화 필요. |
 | 21 | 구현·검증 대기 | 이전 상태·새 증거·전환/유지/불확실성 및 시점별 상태 기억 필요. |
