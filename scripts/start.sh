@@ -69,21 +69,30 @@ trap cleanup_starting EXIT
 touch "${STDIO_LOG}" "${LOG_FILE}"
 chmod 600 "${STDIO_LOG}" "${LOG_FILE}"
 
-if [[ "${INVESTOR_RELOAD}" == "1" ]]; then
-  nohup "${UVICORN}" "${UVICORN_APP}" \
-    --host "${INVESTOR_HOST}" \
-    --port "${INVESTOR_PORT}" \
-    --reload \
-    >>"${STDIO_LOG}" 2>&1 &
-else
-  nohup "${UVICORN}" "${UVICORN_APP}" \
-    --host "${INVESTOR_HOST}" \
-    --port "${INVESTOR_PORT}" \
-    >>"${STDIO_LOG}" 2>&1 &
-fi
-APP_PID=$!
+# Detach the session as well as stdio: nohup alone leaves the server in
+# the starter's process group, which terminal/task cleanup can terminate.
+APP_PID="$("${REPO_ROOT}/.venv/bin/python" - "${UVICORN}" "${UVICORN_APP}" \
+  "${INVESTOR_HOST}" "${INVESTOR_PORT}" "${INVESTOR_RELOAD}" "${STDIO_LOG}" <<'PYTHON'
+import subprocess
+import sys
 
-# With --reload, nohup's PID is the reloader; still fine for stop verification.
+uvicorn, app, host, port, reload, log_path = sys.argv[1:]
+command = [uvicorn, app, "--host", host, "--port", port]
+if reload == "1":
+    command.append("--reload")
+with open(log_path, "ab") as log:
+    process = subprocess.Popen(
+        command,
+        stdin=subprocess.DEVNULL,
+        stdout=log,
+        stderr=log,
+        start_new_session=True,
+    )
+print(process.pid)
+PYTHON
+)"
+
+# With --reload, the recorded PID is the reloader; still fine for stop verification.
 echo "${APP_PID}" > "${PID_FILE}"
 chmod 600 "${PID_FILE}"
 rm -f "${PID_FILE}.starting"
