@@ -18,10 +18,10 @@
 | 09 | 부분 | `9286102` 결과 영속화·고정 분석 cutoff·신뢰도·환경 분리. API와 CLI 재계산이 공통 저장 helper로 전체 결과를 영속화한다. 고정 전체 입력/SQL/offline replay 및 workflow 저장은 남음. |
 | 10 | 부분 | `f556fe4`, `989af5f` 실제 pipeline/validator와 broker ack·명시적 execution별 영속 관측. submit 실패와 aggregate-only poller fill detail 부족은 UNOBSERVED로 기록한다. upstream screener 전체 모집단은 남음. |
 | 11 | 부분 | `fabedee` watchlist 변경 시 live horizon/exit 제약 유지. 서로 다른 horizon 추가 진입 및 전체 경로/당시 버전 대조 남음. |
-| 12 | 부분 | 읽기 전용 `/performance/sleeve-supply`가 네 sleeve의 후보 부재·data 결손·분류 오류·조건 미충족을 재현 가능한 관측으로 구분. 현재 watchlist/mark와 LLM 이후 gate의 과거 완전 재현은 남음. |
+| 12 | 부분 | 읽기 전용 `/performance/sleeve-supply`와 Performance 탭이 네 sleeve의 후보 부재·data 결손·분류 오류·조건 미충족을 관측 근거와 함께 표시한다. 현재 watchlist/mark의 과거 상태와 LLM 이후 gate의 완전 재현은 남음. |
 | 13 | 부분 | 앱 시작 identity를 SystemEvent/health에 기록. 2026-10-16 paper API 재기동·`/health` 실제 확인 및 intraday 복구 후 runtime 확인은 완료했지만 실제 배포/OS process 시작의 독립 증명과 과거 9/23·10/7 cohort 원인 재현은 미확정. |
 | 14 | 부분 | `8ff33b6` 빈 LLM 응답 차단, cloud fail-closed/local 규칙 경계·0.50 휴리스틱 재현. `/intraday/evaluate` 기본 실 LLM 경로와 cloud/no-key scheduler fake 선택을 검증했다. `PAPER_AUTOMATED`에서도 빈 응답은 주문 없이 실패하며, 실패한 재분석은 횟수에 포함하지 않고 위험 이벤트를 재시도 가능하게 남긴다. 전진 운영 검증은 남음. |
-| 15 | 부분 | 읽기 전용 `/performance/cash-sleeve-targets`가 현금/슬리브 목표 편차·미달 금액·관측 기간·원인·예외·알림 후보를 반환. UI·실제 운영 자료 검증 및 alert delivery는 남음. |
+| 15 | 부분 | 읽기 전용 `/performance/cash-sleeve-targets`가 현금/슬리브 목표 편차·미달 금액·관측 기간·원인·예외·알림 후보를 반환하며 Performance 탭에 표시한다. 실제 운영 자료 검증 및 alert delivery는 남음. |
 | 16 | 부분 | `533b4a5` fresh AUD inventory의 시간가중 gross/cash·관측 최대·자료 coverage API. 신규 위험·체결 금액·UI 남음. |
 | 17 | 부분 | 읽기 전용 `/execution/au-order-path`가 persisted AU 주문·execution·broker event·lifecycle 증거로 계약/거래소/통화/최종 주문형/broker 결과/보호 상태를 분리한다. 실제 배포·계약/권한·broker 거절·보호 상태 증거 확인은 남음. |
 | 18 | 부분 | 읽기 전용 `/execution/reconciliation/monitor`가 persisted broker 보유·application position·working 보호주문·통화별 차입 증거를 provenance와 함께 대조한다. 전용 30개 및 후속 전체 회귀를 통과했다. 2026-10-18 paper JPM 564주/stop 564주와 AUD·USD 통화별 현금 증거를 직접 확인하고, 현재 monitor `RECONCILED`를 확인했다. dual-listed venue 및 FX 검증은 남음. |
@@ -331,3 +331,9 @@
 - cloud runtime에 API key가 없을 때 scheduler가 설정에 따라 fake LLM을 선택해 intraday workflow에 전달하는 경로를 검증했다. `PAPER_AUTOMATED` 및 broker 실행 플래그가 켜진 통합 agent 사례에서도 빈 fake 응답은 실패로 닫히며 주문 intent나 broker 주문을 만들지 않는다.
 - workflow가 해당 실패를 성공한 재분석으로 계수하고 위험 이벤트를 `PROCESSED`로 닫던 후속 결함을 수정했다. 실패 사유를 metadata에 남기되 재분석 횟수는 소비하지 않고 pending 위험 이벤트를 유지해 다음 scheduler 실행에서 재시도할 수 있다.
 - scheduler/agent 실패 경계와 정규장 workflow 회귀를 추가했다. scheduler fake 선택·intraday·workflow 관련 5개 테스트 파일 **59 passed**, Ruff 및 format 검사와 `git diff --check`를 통과했다. 실계정 전진 검증은 수행하지 않았다.
+
+## 후속 43 — 12·15 현금/슬리브 진단을 Performance 대시보드에 표시
+
+- Performance 탭에 최근 90일의 `/performance/cash-sleeve-targets`와 `/performance/sleeve-supply`를 연결했다. reconciled inventory 기준 현금 및 네 sleeve의 현재/목표 금액·비중·편차·미달/가용 금액, 관측 coverage·unknown 시간·계좌 환경을 표시한다. 진단 endpoint 오류는 기존 성과 패널 전체를 막지 않고 해당 진단 칸에서만 드러난다.
+- 후보 공급은 각 book의 주 원인·원인별 후보 수·재생 가능한 입력 수·entry funnel 관측 여부와 자료 제한(truncation)을 구분해 보여준다. 현재 roster를 과거 roster로 오해하지 않도록 한계를 표시하고, `SUPPLY_OK`를 LLM/위험/CIO 승인으로 간주하지 않는다. alert는 발송되지 않는 읽기 전용 후보라고 명시한다.
+- Dashboard route·공급 진단·현금/슬리브 API 회귀 3개 파일 **42 passed**. inline JavaScript `node --check`, Ruff 및 `git diff --check` 통과. 실제 자료 검증과 alert delivery는 여전히 남아 있다.

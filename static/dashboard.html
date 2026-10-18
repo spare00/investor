@@ -1298,6 +1298,14 @@
         <h2>Policy comparisons</h2>
         <div id="perfComparisons" class="muted">Loading…</div>
       </section>
+      <section class="full">
+        <h2>Cash &amp; sleeve allocation</h2>
+        <div id="perfCapitalTargets" class="muted">Loading read-only allocation evidence…</div>
+      </section>
+      <section class="full">
+        <h2>Candidate and data supply</h2>
+        <div id="perfSleeveSupply" class="muted">Loading read-only supply evidence…</div>
+      </section>
       <section>
         <h2>Risk Metrics</h2>
         <div id="perfRisk" class="muted">Loading…</div>
@@ -4105,7 +4113,76 @@
       }
     }
 
+    function renderCapitalDiagnostics(targets, supply) {
+      const targetHost = document.getElementById("perfCapitalTargets");
+      if (targetHost) {
+        if (targets?._error) {
+          targetHost.textContent = `Allocation diagnostic failed: ${targets._error}`;
+        } else {
+          const status = targets?.status || "UNAVAILABLE";
+          const latest = targets?.latest_observation;
+          const tone = status === "AVAILABLE" ? "good" : "warn";
+          const rows = [];
+          if (targets?.cash?.latest) {
+            const cash = targets.cash.latest;
+            rows.push(`<tr><td>Cash</td><td>${fmtPct(cash.weight_pct)} · AUD ${fmtNum(cash.amount_aud)}</td>
+              <td>${fmtPct(cash.target_pct)} · AUD ${fmtNum(cash.target_amount_aud)}</td>
+              <td>${fmtNum(cash.deviation_pct_points, 1)} pp · AUD ${fmtNum(cash.deviation_amount_aud)}</td>
+              <td>Deployable above floor · AUD ${fmtNum(cash.deployable_above_floor_aud)}</td></tr>`);
+          }
+          for (const [name, item] of Object.entries(targets?.sleeves || {})) {
+            const book = item?.latest;
+            if (!book) continue;
+            rows.push(`<tr><td>${esc(name)}</td><td>${fmtPct(book.current_weight_pct)} · AUD ${fmtNum(book.current_amount_aud)}</td>
+              <td>${fmtPct(book.target_pct)} · AUD ${fmtNum(book.target_amount_aud)}</td>
+              <td>${fmtNum(book.deviation_pct_points, 1)} pp · AUD ${fmtNum(book.deviation_amount_aud)}</td>
+              <td>AUD ${fmtNum(book.uninvested_amount_aud)}</td></tr>`);
+          }
+          const coverage = `Coverage ${fmtPct(targets?.coverage_ratio)} · ${fmtNum((targets?.covered_seconds || 0) / 3600, 1)}h observed · ${fmtNum((targets?.unknown_seconds || 0) / 3600, 1)}h unknown`;
+          const asOf = latest?.as_of ? ` · latest ${fmtEt(latest.as_of)}` : "";
+          const environment = targets?.historical_broker_environment || "UNVERIFIED";
+          const candidateRows = (targets?.alerts?.candidates || []).map((item) => `<tr>
+            <td>${esc(item.severity || "—")}</td><td>${esc(item.code || "—")}</td>
+            <td>${esc(item.subject || "—")}</td><td>${fmtNum((item.observed_seconds || 0) / 3600, 1)}h observed</td>
+          </tr>`).join("");
+          const alerts = `<div class="muted" style="margin:0.75rem 0 0.3rem">Read-only alert candidates · ${esc(targets?.alerts?.delivery || "NOT_EMITTED_READ_ONLY")}</div>` +
+            dataTable(["Severity", "Candidate", "Book", "Duration"], candidateRows || `<tr><td colspan="4" class="muted">No candidates in covered observations</td></tr>`);
+          targetHost.innerHTML = `${pill(esc(status), tone)} <span class="muted">${esc(targets?.reason || coverage + asOf + ` · ${environment}`)}</span>
+            ${dataTable(["Book", "Current", "Target", "Deviation", "Shortfall / capacity"], rows.join(""))}
+            <div class="muted">${esc(coverage + asOf + ` · ${environment}`)} · Unknown intervals are excluded; unattributed holdings keep sleeve weights as lower bounds.</div>
+            ${alerts}<div class="muted">${esc(targets?.note || "Read-only measurement; no allocation or order is changed.")}</div>`;
+        }
+      }
+
+      const supplyHost = document.getElementById("perfSleeveSupply");
+      if (supplyHost) {
+        if (supply?._error) {
+          supplyHost.textContent = `Supply diagnostic failed: ${supply._error}`;
+        } else {
+          const rows = (supply?.sleeves || []).map((item) => {
+            const causes = Object.entries(item.cause_counts || {}).map(([cause, count]) => `${cause} ${count}`).join(" · ") || "—";
+            return `<tr><td>${esc(item.sleeve)}</td><td>${esc(item.cause)}</td>
+              <td>${fmtNum(item.candidate_count, 0)} · ${esc(causes)}</td>
+              <td>${fmtNum(item.supplied_count, 0)} reached replayable gates</td>
+              <td>${esc(item.pipeline_observation || "UNOBSERVED")}</td></tr>`;
+          }).join("");
+          const truncated = Object.entries(supply?.truncated || {}).filter(([, value]) => value).map(([key]) => key);
+          const truncationNote = truncated.length ? `Partial counts: ${truncated.join(", ")} reached their read limit.` : "No source reached its read limit.";
+          supplyHost.innerHTML = `<div class="muted">Current roster and persisted period observations · ${esc(supply?.period_start || "")} → ${esc(supply?.period_end || "")}. ${esc(truncationNote)}</div>
+            ${dataTable(["Sleeve", "Primary diagnosis", "Roster candidates · cause counts", "Input supply", "Entry funnel"], rows)}
+            <div class="muted">“Reached replayable gates” does not mean the candidate passed quant, regime, risk, CIO or execution decisions. The roster is current state, and an unobserved funnel is not evidence of no activity.</div>
+            <details class="raw-toggle"><summary>Diagnostic limitations</summary><ul>${(supply?.limitations || []).map((item) => `<li>${esc(item)}</li>`).join("")}</ul></details>`;
+        }
+      }
+    }
+
     async function refreshPerformance() {
+      const diagnosticEnd = new Date();
+      const diagnosticStart = new Date(diagnosticEnd.getTime() - 90 * 24 * 60 * 60 * 1000);
+      const diagnosticQuery = new URLSearchParams({
+        period_start: diagnosticStart.toISOString(),
+        period_end: diagnosticEnd.toISOString(),
+      }).toString();
       const [
         portfolio,
         returns,
@@ -4116,6 +4193,8 @@
         execution,
         equityCurve,
         comparisons,
+        capitalTargets,
+        sleeveSupply,
       ] = await Promise.all([
         fetchJson("/performance/portfolio"),
         fetchJson("/performance/returns"),
@@ -4126,8 +4205,11 @@
         fetchJson("/performance/execution"),
         fetchJson(`/performance/equity-curve?period=${encodeURIComponent(equityChartPeriod)}`),
         fetchJson("/performance/comparison-portfolios"),
+        fetchJson(`/performance/cash-sleeve-targets?${diagnosticQuery}`).catch((err) => ({ _error: err.message || String(err) })),
+        fetchJson(`/performance/sleeve-supply?${diagnosticQuery}`).catch((err) => ({ _error: err.message || String(err) })),
       ]);
       renderEquityChart(equityCurve);
+      renderCapitalDiagnostics(capitalTargets, sleeveSupply);
 
       const val = portfolio.valuation || {};
       const positions = val.positions || [];
