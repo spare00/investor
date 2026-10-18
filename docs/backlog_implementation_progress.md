@@ -8,8 +8,8 @@
 | ID | 현재 상태 | 구현 근거 / 남은 완료 조건 |
 |---|---|---|
 | 01 | 부분 | `6c213a7` 실제 통화잔고와 aggregate 구분·raw tag 보존. 2026-10-16 운영 DB에 0015를 적용하고 재기동 뒤 실제 broker sync의 currency snapshot 저장을 확인했다. accountValues 원본 증거의 장기 수집/검증은 남음. |
-| 02 | 부분 | `d508572`, `5e72241` 동일 AUD 대사·statement 연결. 원본 statement 공급과 과거 무포지션 NAV 원인 규명 남음. |
-| 03 | 구현·운영 검증 대기 | `617c220` US/AU 달력·완료 세션·UTC 토요일·누락 처리. 실제 마감 mark 충족률/운영 적용 남음. |
+| 02 | 부분 | `d508572`, `5e72241` 동일 AUD 대사·statement 연결. 2026-10-01 paper 390개 snapshot에서 무포지션 사례를 재현했으나 당시 raw 통화증거·계좌 환경과 statement가 없어 NAV 원인은 미확정. 원본 statement 대사 남음. |
+| 03 | 부분 | `617c220` US/AU 달력·완료 세션·UTC 토요일·누락 처리. 실제 조회에서 10/15 close mark 누락, 10/16 mark 수집을 확인했다. 누락은 당시 currency-balance 테이블 부재로 broker sync transaction이 실패한 시간과 겹친다. 장기 forward coverage 남음. |
 | 04 | 구현·실자료 검증 대기 | `617c220`, `5e72241` 정확 subperiod TWR·일별 위험·unitized MDD. 실제 입출금/FX 명세 대사 남음. |
 | 05 | 부분 | `e932dff` AUD 배당 재투자·dated FX 증거 계약 및 runtime 검증. 실제 historical series 수입 남음. |
 | 06 | 부분 | `11f60a1` 현금/고정 80·20/직전 실제 venue 비중 모델 API. 실제 자료·비용 민감도·UI 남음. |
@@ -277,3 +277,11 @@
 - IBKR adapter가 account-update ledger 행에서 실제 통화 `CashBalance`와 `ExchangeRate`를 정규화해 기존 payload·currency snapshot 경로에 연결한다. `BASE` 합계는 실제 통화 행에서 제외하고 원본 API tag는 provenance로 보존한다. 현재 관측된 AUD·USD 잔고는 양수여서 이번 스냅샷에는 외화 차입이 보이지 않는다.
 - 전용 broker·reconciliation·snapshot·NAV·cash-sleeve·accounting 경로 79 passed/1 skipped, Ruff 및 format 검사를 통과했다. `54c31f9`를 paper 앱에 반영한 뒤 health에서 `trading_mode=paper`, `live_trading_allowed=false`, checkout SHA 일치를 확인했다.
 - 재기동 후 최신 broker snapshot `515c7374-4eed-4237-bec5-91df23c08442`(08:34:41Z)를 monitor가 사용했다. `/execution/reconciliation/monitor`는 `RECONCILED`, JPM 564주와 보호 stop 564주 `COVERED`, AUD 322,646.19 및 USD 272,472.63 `NO_BORROW`, 외화 차입 0건·누락 증거 0건을 반환했다. 읽은 balance rows는 truncation 없이 259건이었다. 주문 제출·취소나 DB 수동 보정은 하지 않았다.
+
+## 후속 34 — 02 무포지션 NAV 사례와 03 paper session mark 전진 확인
+
+- paper API의 2026-10-01 NAV 대사에서 snapshot 390개/인접 쌍 389개를 확인했다. 모든 쌍의 양 끝은 포지션 0이었고, NAV 범위는 AUD 983,549.60~988,108.73이었다. 인접 NAV 변화의 부호합은 +1,756.53, 절대값 합은 43,145.11이지만 이는 거래손익이나 대사 잔차의 합이 아니다. 당시 pair의 통화잔고 증거는 0/389였다.
+- DB에는 `AccountingEvidenceRecord`가 0건이었다. 10/1 표본 snapshot에는 AUD base만 있고 `account_evidence_version`, broker environment 및 `raw_account_values`가 없었다. 그래서 endpoint가 statement를 선택하지 못한 이유는 `account_environment_or_AUD_currency_unverified`이며, 거래·FX·이자·입출금 중 원인은 확정하지 않는다. 작업공간에도 입력용 Activity Statement 파일을 찾지 못했다.
+- 9/1~10/18 요청의 canonical performance series는 실제로 766개 관측만 10/15~10/16에 제공했다. 결합 US/AU session 두 개 중 10/15 close mark는 없고, 10/16은 cutoff 20:00Z 이후 20:28:16Z 관측이 선택됐다. canonical DB의 10/15 close window에는 valuation 0개, 10/16에는 11개가 있었다.
+- 로그에서 10/15 `account_currency_balance_snapshots` 테이블 부재로 sync transaction이 실패한 사례 302건을 확인했다(17:39~22:40Z). 10/15 close window와 겹치는 19:50~20:40Z에도 매분 실패했고 그 구간 `positions_synced` 기록은 없다. 이 DB 오류가 해당 close mark 미수집의 운영 원인으로 확인됐다. 다음 날 close window에서는 실제 mark가 선택됐다.
+- 02는 historical Activity Statement의 실제 현금흐름·이자·배당·수수료·FX 증거가 없어 부분 상태다. 03은 누락 원인을 규명했지만 과거 session coverage는 복원되지 않으므로 이후 거래일의 forward 확인이 남는다. 조회는 읽기 전용이었고 기존 DB 이력이나 주문을 수정하지 않았다.
