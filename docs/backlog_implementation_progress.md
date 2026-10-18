@@ -24,7 +24,7 @@
 | 15 | 부분 | 읽기 전용 `/performance/cash-sleeve-targets`가 현금/슬리브 목표 편차·미달 금액·관측 기간·원인·예외·알림 후보를 반환. UI·실제 운영 자료 검증 및 alert delivery는 남음. |
 | 16 | 부분 | `533b4a5` fresh AUD inventory의 시간가중 gross/cash·관측 최대·자료 coverage API. 신규 위험·체결 금액·UI 남음. |
 | 17 | 부분 | 읽기 전용 `/execution/au-order-path`가 persisted AU 주문·execution·broker event·lifecycle 증거로 계약/거래소/통화/최종 주문형/broker 결과/보호 상태를 분리한다. 실제 배포·계약/권한·broker 거절·보호 상태 증거 확인은 남음. |
-| 18 | 부분 | 읽기 전용 `/execution/reconciliation/monitor`가 persisted broker 보유·application position·working 보호주문·통화별 차입 증거를 provenance와 함께 대조한다. 전용 30개 및 전체 unit 1,066 통과/2 skip 후 통합했다. 실제 운영 자료 대조, broker 측 보호주문 직접 확인, dual-listed venue 및 FX 검증은 남음. |
+| 18 | 부분 | 읽기 전용 `/execution/reconciliation/monitor`가 persisted broker 보유·application position·working 보호주문·통화별 차입 증거를 provenance와 함께 대조한다. 전용 30개 및 후속 전체 회귀를 통과했다. 2026-10-18 paper JPM 564주와 broker 보호 stop 564주가 일치하도록 교체하고 직접 확인했다. 통화별 현금 증거, dual-listed venue 및 FX 검증은 남음. |
 | 19 | 구현·자료 대기 | 발표/수정 시점이 보존된 금리·물가·고용·신용 과거 경로 필요. 현재 macro collector는 stub뿐임. |
 | 20 | 구현 대기 | 금리 정책 국면과 위험 국면의 별도 상태·금리 변경 원인/예상 대비 변화 필요. |
 | 21 | 구현·검증 대기 | 이전 상태·새 증거·전환/유지/불확실성 및 시점별 상태 기억 필요. |
@@ -262,3 +262,11 @@
 - 최초 전체 unit 실행은 1,117 passed/11 failed/2 skipped였다. 2개는 sandbox 소켓 bind 제한으로 권한 허용 후 gateway 파일 7개 모두 통과했다. 보호주문 테스트의 8개 실패는 다른 파일의 singleton 거래 중단 상태가 남은 순서 의존성이어서 fixture를 격리했다. 나머지 1개는 broker 보유가 비어 있는 fixture에서 stop 제출을 기대해, 새 실제 보유 확인 계약에 맞춰 broker SPY 10주도 설정했다. 안전 검사를 약화하지 않았다.
 - 보완 후 소켓 권한을 허용한 전체 unit 재실행은 **1,129 passed/2 skipped**였다. 전체 Ruff lint, CI strict mypy 지정 3개, 변경 파일 format, `git diff --check`도 통과했다. 전체 format 검사는 이번 변경 밖의 기존 13개 파일에서 실패하므로 전체 CI 통과로 기록하지 않는다.
 - paper 적용 전 검토·소스 보완·전체 회귀까지 수행했다. 앱 재기동·배포·broker 주문 변경은 하지 않았다. 다음 단계는 기존 전체 서식 검사 실패 정리와 paper 적용·최신 JPM 보유/stop 잔여 수량 전진 대조다.
+
+## 후속 32 — 전체 서식 정리 및 paper 보호수량 교체·대조 (2026-10-18)
+
+- 기존 전체 Ruff format 실패 13개 파일을 formatter로 정리했다. `ruff format --check app tests`에서 366개 Python 파일 모두 formatted를 확인했다. 해당 13개만 별도 커밋 `0e0592a`에 포함했다.
+- 재기동 때 `.env`의 `localhost:5432`가 compose DB가 아닌 호스트 PostgreSQL 18을 가리켜 `role investor does not exist`가 발생했다. 실행 중인 사용자 PostgreSQL을 중지하지 않고, compose DB host bind를 `127.0.0.1:15432`로 옮기고 `.env.example` 기본 포트도 맞췄다. 기존 `investor_pgdata` 볼륨을 유지한 compose 재생성 후 앱 연결·읽기 API가 정상화됐다. 설정 변경은 `f00b085`; 개인 `.env`의 DATABASE_URL 포트도 15432로 변경했다.
+- paper 전용 안전조건·564주 lifecycle·331.3669 stop·기존 376주 stop·취소 전 broker 보유 564주를 한 번 더 검사한 뒤 앱 보호주문 교체 경로를 실행했다. 기존 stop은 취소됐고 cancel 응답에는 fill이 없었다. 취소 직후 broker 보유도 564주로 재확인되어 같은 stop 가격의 564주 GTC stop을 제출했다. 새 broker permId `1086102661`, 주문 ID `1635`, 상태 `PreSubmitted`, remaining 564를 직접 조회했다. 앱/DB 주문 ID는 `332a0424-a349-4c80-b734-217fc55a2bf7`다.
+- 앱을 checkout `f00b085`로 재기동했다. `/health`, `/intraday/status`, `/execution/reconciliation/monitor`가 HTTP 200이며 paper mode, `live_trading_allowed=false`, IBKR gateway reachable을 확인했다. 직접 IBKR 조회에서 JPM 564주/stop 564주, API 대사에서 holding `MATCHED`, protection `COVERED`, uncovered 0을 확인했다.
+- API 전체 상태는 통화별 현금 원본 부족으로 `EVIDENCE_MISSING`이다. broker가 `TotalCashValue/AUD` 합산만 제공하고 통화별 CashBalance가 없어 AUD/USD 차입 여부는 여전히 판정할 수 없다. 전체 unit 테스트는 후속 31의 1,129 passed/2 skipped를 유지하며, 이번 formatter-only 변경 뒤 재실행하지 않았다.
