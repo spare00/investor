@@ -20,7 +20,7 @@
 | 11 | 부분 | `fabedee` watchlist 변경 시 live horizon/exit 제약 유지. 서로 다른 horizon 추가 진입 및 전체 경로/당시 버전 대조 남음. |
 | 12 | 부분 | 읽기 전용 `/performance/sleeve-supply`가 네 sleeve의 후보 부재·data 결손·분류 오류·조건 미충족을 재현 가능한 관측으로 구분. 현재 watchlist/mark와 LLM 이후 gate의 과거 완전 재현은 남음. |
 | 13 | 부분 | 앱 시작 identity를 SystemEvent/health에 기록. 2026-10-16 paper API 재기동·`/health` 실제 확인 및 intraday 복구 후 runtime 확인은 완료했지만 실제 배포/OS process 시작의 독립 증명과 과거 9/23·10/7 cohort 원인 재현은 미확정. |
-| 14 | 부분 | `8ff33b6` 빈 LLM 응답 차단, cloud fail-closed/local 규칙 경계·0.50 휴리스틱 재현. 운영 fake 선택 경로 점검 남음. |
+| 14 | 부분 | `8ff33b6` 빈 LLM 응답 차단, cloud fail-closed/local 규칙 경계·0.50 휴리스틱 재현. `/intraday/evaluate`는 기본 실 LLM 경로로 맞췄다. 명시 fake 요청과 scheduler 운용 조합 검증은 남음. |
 | 15 | 부분 | 읽기 전용 `/performance/cash-sleeve-targets`가 현금/슬리브 목표 편차·미달 금액·관측 기간·원인·예외·알림 후보를 반환. UI·실제 운영 자료 검증 및 alert delivery는 남음. |
 | 16 | 부분 | `533b4a5` fresh AUD inventory의 시간가중 gross/cash·관측 최대·자료 coverage API. 신규 위험·체결 금액·UI 남음. |
 | 17 | 부분 | 읽기 전용 `/execution/au-order-path`가 persisted AU 주문·execution·broker event·lifecycle 증거로 계약/거래소/통화/최종 주문형/broker 결과/보호 상태를 분리한다. 실제 배포·계약/권한·broker 거절·보호 상태 증거 확인은 남음. |
@@ -320,3 +320,8 @@
 
 - intraday poller가 FILLED를 처음 확인했을 때도 submission 경로와 같은 stable ID로 `UNOBSERVED` execution-detail 행을 남긴다. order-level aggregate/filled aggregate는 broker execution으로 세지 않으며, polling 반복은 멱등이다.
 - 회귀에서 first poll, 반복 poll, UNOBSERVED 집계와 실행 ID 부재를 확인한다. 관련 execution·AU order path·funnel 테스트 7개 파일 92 passed, Ruff·format 및 `git diff --check` 통과. upstream screener의 원래 모집단을 trading funnel과 같은 invocation으로 연결하는 작업은 여전히 남아 있다.
+
+## 후속 41 — 14 intraday API의 기본 fake 선택 제거
+
+- `/intraday/evaluate`는 `fake_llm=true`를 기본값으로 두어 일반 API 호출도 stub LLM을 택했다. 이제 기본은 실 LLM 경로이며, fake는 query로 명시 요청한 경우에만 선택한다. 다른 일일 workflow API와 같은 기본 의미다.
+- API handler 단위 회귀로 기본 false, 명시 true 전달과 commit 동작을 확인한다. 관련 fallback·LLM 설정·intraday 테스트 4개 파일 35 passed/1 skipped, Ruff·format 및 `git diff --check` 통과. scheduler가 설정으로 fake를 선택하는 cloud/no-key 경로와 PAPER_AUTOMATED 조합은 별도로 검증해야 한다.

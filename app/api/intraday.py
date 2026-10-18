@@ -114,7 +114,7 @@ async def list_decisions(session: AsyncSession = Depends(get_db_session)) -> dic
 
 @router.post("/intraday/evaluate")
 async def evaluate(
-    fake_llm: bool = True, session: AsyncSession = Depends(get_db_session)
+    fake_llm: bool = False, session: AsyncSession = Depends(get_db_session)
 ) -> dict[str, Any]:
     result = await IntradayService(session).agents.evaluate(fake_llm=fake_llm)
     await session.commit()
