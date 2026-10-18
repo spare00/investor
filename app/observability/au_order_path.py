@@ -682,8 +682,7 @@ _ORDER_CHECKS: tuple[tuple[str, Predicate, str, str], ...] = (
         "BROKER_REJECTED_AU_ORDER",
         lambda row: _ack_of(row) == Ack.REJECTED.value,
         OBSERVED,
-        "The broker refused the order. Reason codes are in "
-        "stages.broker_ack.rejection_reasons.",
+        "The broker refused the order. Reason codes are in stages.broker_ack.rejection_reasons.",
     ),
     (
         "AU_ORDER_UNKNOWN_AFTER_TIMEOUT",
@@ -703,8 +702,7 @@ _ORDER_CHECKS: tuple[tuple[str, Predicate, str, str], ...] = (
         "AU_ORDER_NEVER_SUBMITTED",
         lambda row: _ack_of(row) == Ack.NOT_SUBMITTED.value,
         OBSERVED,
-        "The order row never reached a broker: no broker order id and a pre-submit "
-        "local status.",
+        "The order row never reached a broker: no broker order id and a pre-submit local status.",
     ),
     (
         "AU_ORDER_ACK_UNOBSERVED",
@@ -913,4 +911,3 @@ def au_order_path_diagnosis(
         "truncated": dict(truncated or {}),
         "sources": dict(sources or {}),
     }
-

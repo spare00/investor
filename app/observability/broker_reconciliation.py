@@ -656,9 +656,7 @@ def reconciliation_diagnosis(
             "holdings_compared": len(holdings),
             "matched": sum(1 for row in holdings if row["status"] == HoldingStatus.MATCHED),
             "mismatched": len(mismatches),
-            "broker_only": sum(
-                1 for row in holdings if row["status"] == HoldingStatus.BROKER_ONLY
-            ),
+            "broker_only": sum(1 for row in holdings if row["status"] == HoldingStatus.BROKER_ONLY),
             "application_only": sum(
                 1 for row in holdings if row["status"] == HoldingStatus.APPLICATION_ONLY
             ),

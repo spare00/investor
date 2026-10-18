@@ -339,4 +339,3 @@ async def au_order_path_report(
     report["code_sha"] = stamp.code_sha
     report["config_hash"] = stamp.config_hash
     return report
-

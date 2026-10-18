@@ -232,4 +232,3 @@ def test_endpoint_rejects_an_out_of_range_observation_age(http_client) -> None:
     )
 
     assert response.status_code == 422
-

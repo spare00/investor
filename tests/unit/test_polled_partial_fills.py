@@ -299,7 +299,9 @@ async def test_terminal_poll_picks_up_late_fee_within_bounds(session: AsyncSessi
                 "filled",
                 raw={
                     "fills": [
-                        _fill("X-term-fresh", 5, 10.0, T0, commission=0.55, commission_currency="AUD")
+                        _fill(
+                            "X-term-fresh", 5, 10.0, T0, commission=0.55, commission_currency="AUD"
+                        )
                     ]
                 },
             ),
@@ -307,7 +309,9 @@ async def test_terminal_poll_picks_up_late_fee_within_bounds(session: AsyncSessi
                 "filled",
                 raw={
                     "fills": [
-                        _fill("X-term-stale", 5, 10.0, T0, commission=0.77, commission_currency="AUD")
+                        _fill(
+                            "X-term-stale", 5, 10.0, T0, commission=0.77, commission_currency="AUD"
+                        )
                     ]
                 },
             ),
@@ -424,9 +428,7 @@ async def test_fee_in_other_currency_is_unavailable_not_netted(session: AsyncSes
         "filled",
         _Remote(
             "filled",
-            raw={
-                "fills": [_fill("M1", 10, 170.0, T0, commission=1.1, commission_currency="AUD")]
-            },
+            raw={"fills": [_fill("M1", 10, 170.0, T0, commission=1.1, commission_currency="AUD")]},
         ),
     )
     await proc.apply_remote_status(
@@ -434,9 +436,7 @@ async def test_fee_in_other_currency_is_unavailable_not_netted(session: AsyncSes
         "filled",
         _Remote(
             "filled",
-            raw={
-                "fills": [_fill("X1", 10, 40.0, T0, commission=1.1, commission_currency="USD")]
-            },
+            raw={"fills": [_fill("X1", 10, 40.0, T0, commission=1.1, commission_currency="USD")]},
         ),
     )
 
@@ -604,7 +604,9 @@ def _trade(fills: list[Any], *, status: str = "Filled") -> Any:
     return SimpleNamespace(order=order, contract=contract, orderStatus=order_status, fills=fills)
 
 
-def _ib_fill(exec_id: str, shares: float, price: float, when: Any, commission: Any, ccy: str) -> Any:
+def _ib_fill(
+    exec_id: str, shares: float, price: float, when: Any, commission: Any, ccy: str
+) -> Any:
     return SimpleNamespace(
         execution=SimpleNamespace(
             execId=exec_id,
@@ -622,7 +624,9 @@ def _ib_fill(exec_id: str, shares: float, price: float, when: Any, commission: A
 def test_ibkr_fills_separate_asset_and_commission_currency() -> None:
     broker = _ibkr_broker()
     result = broker._trade_to_result(
-        _trade([_ib_fill("E1", 40, 170.10, T0, 1.0, "USD"), _ib_fill("E2", 35, 170.20, T0, 0.9, "USD")])
+        _trade(
+            [_ib_fill("E1", 40, 170.10, T0, 1.0, "USD"), _ib_fill("E2", 35, 170.20, T0, 0.9, "USD")]
+        )
     )
     raw = result.raw or {}
     assert raw["currency"] == "AUD"
@@ -638,7 +642,9 @@ def test_ibkr_fills_separate_asset_and_commission_currency() -> None:
 def test_ibkr_never_emits_an_aggregate_commission_alongside_per_fill_fees() -> None:
     broker = _ibkr_broker()
     raw = broker._trade_to_result(
-        _trade([_ib_fill("E1", 40, 170.10, T0, 1.0, "AUD"), _ib_fill("E2", 35, 170.20, T0, 0.9, "AUD")])
+        _trade(
+            [_ib_fill("E1", 40, 170.10, T0, 1.0, "AUD"), _ib_fill("E2", 35, 170.20, T0, 0.9, "AUD")]
+        )
     ).raw
     assert raw is not None
     # An order-level fee key here would be added to the per-fill fees downstream.
@@ -649,9 +655,7 @@ def test_ibkr_never_emits_an_aggregate_commission_alongside_per_fill_fees() -> N
 
 def test_ibkr_unset_double_commission_is_not_a_known_fee() -> None:
     broker = _ibkr_broker()
-    raw = broker._trade_to_result(
-        _trade([_ib_fill("E1", 40, 170.10, T0, UNSET_DOUBLE, "AUD")])
-    ).raw
+    raw = broker._trade_to_result(_trade([_ib_fill("E1", 40, 170.10, T0, UNSET_DOUBLE, "AUD")])).raw
     assert raw is not None
     assert raw["fills"][0]["commission"] is None
     assert raw["fills_commission_total"] is None
@@ -671,9 +675,7 @@ async def test_unset_double_fee_never_becomes_a_fill_fee(session: AsyncSession) 
             "filled",
             raw={
                 "fills": [
-                    _fill(
-                        "U1", 10, 170.0, T0, commission=UNSET_DOUBLE, commission_currency="AUD"
-                    )
+                    _fill("U1", 10, 170.0, T0, commission=UNSET_DOUBLE, commission_currency="AUD")
                 ]
             },
         ),

@@ -406,7 +406,9 @@ def max_observation_age_seconds(horizon: str, *, staleness_multiple: float = 1.0
     return float(policy_for(horizon).reeval_seconds) * float(staleness_multiple)
 
 
-def _classification_defect(entry: RosterEntry, observed_horizons: set[str]) -> tuple[str, dict] | None:
+def _classification_defect(
+    entry: RosterEntry, observed_horizons: set[str]
+) -> tuple[str, dict] | None:
     rostered = _normalised_horizon(entry.horizon)
     standing = _normalised_horizon(entry.standing_horizon)
     if rostered is None:
@@ -775,4 +777,3 @@ def sleeve_supply_diagnosis(
         "sources": dict(sources or {}),
         "limitations": limitations,
     }
-

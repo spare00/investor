@@ -253,7 +253,8 @@ async def test_polling_alone_records_the_ack_and_executions_once(session: AsyncS
     assert {event["event_id"] for event in await _funnel_rows(session)} == first
     assert len(await _funnel_rows(session, funnel.STAGE_BROKER_ACK)) == 1
     assert {
-        event["execution_id"] for event in await _funnel_rows(session, funnel.STAGE_BROKER_EXECUTION)
+        event["execution_id"]
+        for event in await _funnel_rows(session, funnel.STAGE_BROKER_EXECUTION)
     } == {"X1", "X2"}
 
 
@@ -405,4 +406,3 @@ async def test_a_window_without_broker_events_keeps_both_stages_uninstrumented(
         event["stage"] not in {funnel.STAGE_BROKER_ACK, funnel.STAGE_BROKER_EXECUTION}
         for event in report["events"]
     )
-

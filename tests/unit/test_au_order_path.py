@@ -432,4 +432,3 @@ def test_same_evidence_replays_to_the_same_report() -> None:
 def test_reversed_bounds_are_rejected() -> None:
     with pytest.raises(ValueError, match="reversed_bounds"):
         au_order_path_diagnosis(orders=[], period_start=END, period_end=START, now=NOW)
-

@@ -327,8 +327,9 @@ def test_supply_ok_means_reached_the_gates_and_the_unreplayable_ones_are_listed(
         "execution_validator",
         "trading_halt",
     } <= not_replayable
-    assert "not evidence that an entry was taken" in (
-        report["cause_definitions"][SupplyCause.SUPPLY_OK]
+    assert (
+        "not evidence that an entry was taken"
+        in (report["cause_definitions"][SupplyCause.SUPPLY_OK])
     )
 
 
@@ -479,9 +480,7 @@ async def test_the_report_reads_real_rows_separates_causes_and_writes_nothing():
         await session.commit()
 
         before = {
-            table: (
-                await session.execute(select(func.count()).select_from(table))
-            ).scalar_one()
+            table: (await session.execute(select(func.count()).select_from(table))).scalar_one()
             for table in (WatchlistSymbol, MarketSnapshot, SystemEvent)
         }
 
@@ -531,9 +530,7 @@ async def test_the_report_reads_real_rows_separates_causes_and_writes_nothing():
         )
         assert again == report
         after = {
-            table: (
-                await session.execute(select(func.count()).select_from(table))
-            ).scalar_one()
+            table: (await session.execute(select(func.count()).select_from(table))).scalar_one()
             for table in (WatchlistSymbol, MarketSnapshot, SystemEvent)
         }
         assert after == before
@@ -627,4 +624,3 @@ async def test_naive_bounds_and_out_of_range_limits_are_refused():
                 session, start=START, end=END, observation_limit=10**9, settings=settings
             )
     await engine.dispose()
-

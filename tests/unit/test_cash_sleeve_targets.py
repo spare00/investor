@@ -182,8 +182,9 @@ def test_holding_without_a_frozen_horizon_is_unattributed_not_booked() -> None:
     assert [row["reason"] for row in attribution["holdings"]] == ["horizon_not_frozen_at_entry"]
     booked = sum(result["sleeves"][name]["latest"]["current_amount_aud"] for name in SLEEVES)
     assert booked == 100.0
-    assert "attribution_incomplete_weight_is_a_lower_bound" in (
-        result["sleeves"]["medium"]["reasons"]["structural"]
+    assert (
+        "attribution_incomplete_weight_is_a_lower_bound"
+        in (result["sleeves"]["medium"]["reasons"]["structural"])
     )
     assert result["attribution_incomplete_seconds_observed"] == 300.0
 
@@ -273,8 +274,9 @@ def test_cash_below_floor_is_a_critical_candidate_and_is_never_emitted() -> None
     assert breach[0]["worst_observed_pct"] == 5.0
     assert result["latest_observation"]["cash"]["below_floor_amount_aud"] == 50.0
     assert result["latest_observation"]["cash"]["deployable_above_floor_aud"] == 0.0
-    assert "cash_at_or_below_floor_cannot_fund_more" in (
-        result["sleeves"]["scalp"]["reasons"]["structural"]
+    assert (
+        "cash_at_or_below_floor_cannot_fund_more"
+        in (result["sleeves"]["scalp"]["reasons"]["structural"])
     )
 
 
@@ -453,4 +455,3 @@ async def test_report_reads_marks_lifecycles_and_funnel_events_without_writing()
             assert counts == {"PortfolioSnapshot": 3, "PositionLifecycle": 2, "SystemEvent": 1}
     finally:
         await engine.dispose()
-

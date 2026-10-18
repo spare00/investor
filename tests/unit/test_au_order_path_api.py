@@ -370,4 +370,3 @@ def test_endpoint_reports_absence_when_no_au_order_is_recorded(http_client) -> N
     body = response.json()
     assert body["scope"]["au_orders"] == 0
     assert [item["code"] for item in body["findings"]] == ["AU_ORDER_EVIDENCE_ABSENT"]
-

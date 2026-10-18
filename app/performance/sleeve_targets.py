@@ -752,4 +752,3 @@ async def cash_sleeve_targets_report(
             session, start=start, end=end, limit=funnel_limit
         ),
     )
-

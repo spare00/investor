@@ -221,4 +221,3 @@ async def sleeve_supply_report(
     report["config_hash"] = stamp.config_hash
     report["read_only"] = True
     return report
-
