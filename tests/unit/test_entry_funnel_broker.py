@@ -453,6 +453,8 @@ async def test_a_window_without_broker_events_keeps_both_stages_uninstrumented(
         "broker_acknowledgements",
         "fills",
     ]
+    assert report["upstream_screener"]["status"] == "UNOBSERVED"
+    assert report["upstream_screener"]["population_count"] is None
     assert all(
         event["stage"] not in {funnel.STAGE_BROKER_ACK, funnel.STAGE_BROKER_EXECUTION}
         for event in report["events"]

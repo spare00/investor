@@ -221,7 +221,7 @@ async def funnel_report(
             ),
             "invocation_count": len(upstream_runs),
             "population_count": None
-            if symbol or truncated
+            if symbol or truncated or not upstream_inputs
             else sum(int(event["count"]) for event in upstream_inputs),
             "passed_symbol_events": sum(
                 event.get("status") == "PASS" for event in upstream_screener_events

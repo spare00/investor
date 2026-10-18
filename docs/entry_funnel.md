@@ -90,7 +90,9 @@ partial and cannot be used as a complete funnel denominator.
 `upstream_screener` reports the measured candidate count and per-symbol
 outcomes. Symbol-filtered reports omit the population denominator, while a
 truncated report labels the upstream summary `TRUNCATED` and also omits that
-denominator. `linked_by_workflow_id` and `linked_by_invocation_id` report the
+denominator. When no input event exists, status is `UNOBSERVED` and the
+population count is null; zero is reserved for a measured empty input.
+`linked_by_workflow_id` and `linked_by_invocation_id` report the
 two correlation levels. Each distinct screener run is counted by its run
 reference even when it shares a funnel invocation id with the pipeline.
 Linkage results are bounded by the returned event set. Filtered or truncated
@@ -120,3 +122,19 @@ events remain available for the detailed error. Both submission and polling
 write the same stable UNOBSERVED execution-stage event when the only fill
 detail is an order aggregate (or no usable detail); it is never counted as an
 execution. Order policy, risk thresholds and approval semantics are unchanged.
+
+## Paper database coverage checkpoint — 2026-10-18
+
+In the 90-day paper window, 10 distinct submitted orders had broker-ack funnel
+events, and all 21 persisted executions marked `fill_source=broker_execution`
+matched one explicit broker-execution event. The other 520 execution rows had
+no fill-source marker or broker execution id, so they cannot be retroactively
+represented as detailed broker executions. From the broker-funnel rollout on
+2026-10-16 through this checkpoint, all 7 submitted orders had ACK events and
+all 21 explicit execution rows matched; no execution-detail UNOBSERVED event
+was present. The sample is early forward coverage, not a long-term rate.
+
+The same 90-day report has no upstream screener rows yet. The implementation
+is in the repository, but actual population coverage needs a later refresh to
+run after deployment. An absent input event is reported as UNOBSERVED, not as a
+measured population of zero.
