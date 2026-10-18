@@ -303,4 +303,5 @@
 - 적용 전 read-only inspect는 2026-08-10 00:00Z~10-18 23:59:59Z에 raw snapshot 19,899개, canonical 기존 778개, 누락 19,121개를 찾았다. 중복 시각·원본 없는 canonical row·truncation은 0이었다. 마지막 누락 원본은 10-15 17:36:32.932166Z, 첫 기존 canonical은 10-16 01:13:10.455400Z여서 적용 범위를 10-15 마지막 누락 시각까지 제한했다.
 - `calculation_version=1.5.0`의 기존 repair 경로로 과거 누락 19,121개를 추가했다. 10-16 이후 기존 canonical row는 건드리지 않았다. 직후 전체 기간 재검사는 raw/canonical 각각 19,899개, missing 0, duplicate 0, canonical-without-source 0, truncated false를 반환했다.
 - 추가된 19,121행 모두 raw snapshot과 equity·cash·source ID가 일치하고 `BROKER_EQUITY_UNATTRIBUTED` 표식을 가졌다. 성과 서비스 `_equity_curve`도 canonical 경로에서 19,899개를 반환했다. 이 coverage repair는 누락 NAV component를 복원하지 않으므로 02의 대사 완료를 뜻하지 않는다.
+- 재집계 후 `returns_summary`는 intraday 19,899개를 읽고 완료 세션 37개를 선택했다. 13개 완료 세션 날짜(10-15 포함)는 여전히 close mark 누락으로 표시된다. 외부 cash-flow statement와 검증된 benchmark가 없어 TWR·상대성과는 계속 unavailable이며, repair는 이 값을 추정하지 않았다.
 - 전체 apply/verification JSON: `/private/tmp/investor-reaggregation-2026-08-10_2026-10-15.json`. `tests/unit/test_valuation_reaggregation.py`: 24 passed; `git diff --check` 통과. 재집계는 paper DB의 canonical valuation만 추가했으며 주문·체결·전략 기록은 변경하지 않았다.
