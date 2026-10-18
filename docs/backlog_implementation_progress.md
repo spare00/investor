@@ -1,44 +1,44 @@
-# 개선 백로그 구현 진행 — 2026-10-15
+# 개선 백로그 구현 진행 — 2026-10-18
 
 원본: `docs/improvement_backlog_2026-10-15.md` (로컬 분석 문서로 gitignore 대상). 이 파일은 코드와 함께 보존하는 진행 기록이다.
 
 
-상태표 기준: `a3421b6` (2026-10-16 Brisbane), 이후 변경·운영 확인은 최신 후속 기록을 함께 참조한다. 구현과 배포·실데이터·전진 검증을 구분한다. 마지막 전체 unit 회귀는 2026-10-18 후속 31의 1,129 통과/2 skip이다. 계산 버전은 1.5.0이다. 아래 표의 격리 worktree 산출물은 메인 통합·전체 회귀 전까지 구현 근거로 간주하지 않는다.
+상태표 기준: 2026-10-18 Brisbane, 후속 44까지 반영. 상태는 backlog 완료 여부만 반복하지 않고 구현, 실제 자료/운영 검증, 외부 입력 대기를 구분한다. `완료`는 원래 완료 조건을 충족한 경우에만 쓰며, 코드 구현이 끝나도 자료·전진 검증이 남으면 그 내용을 상태에 적는다. 마지막 전체 unit 회귀는 후속 31의 1,129 passed/2 skipped이고, 이후 최신 관련 회귀는 후속 42의 59 passed 및 후속 43의 42 passed다. 계산 버전은 1.5.0이다. 아래 표의 격리 worktree 산출물은 메인 통합·전체 회귀 전까지 구현 근거로 간주하지 않는다.
 
 | ID | 현재 상태 | 구현 근거 / 남은 완료 조건 |
 |---|---|---|
-| 01 | 부분 | `6c213a7` 실제 통화잔고와 aggregate 구분·raw tag 보존. 2026-10-16 운영 DB에 0015를 적용하고 재기동 뒤 실제 broker sync의 currency snapshot 저장을 확인했다. accountValues 원본 증거의 장기 수집/검증은 남음. |
-| 02 | 부분 | `d508572`, `5e72241` 동일 AUD 대사·statement 연결. 2026-10-01 paper 390개 snapshot에서 무포지션 사례를 재현했으나 당시 raw 통화증거·계좌 환경과 statement가 없어 NAV 원인은 미확정. 원본 statement 대사 남음. |
-| 03 | 부분 | `617c220` US/AU 달력·완료 세션·UTC 토요일·누락 처리. 실제 조회에서 10/15 close mark 누락, 10/16 mark 수집을 확인했다. 누락은 당시 currency-balance 테이블 부재로 broker sync transaction이 실패한 시간과 겹친다. 장기 forward coverage 남음. |
-| 04 | 구현·실자료 검증 대기 | `617c220`, `5e72241` 정확 subperiod TWR·일별 위험·unitized MDD. 실제 입출금/FX 명세 대사 남음. |
-| 05 | 부분 | `e932dff` AUD 배당 재투자·dated FX 증거 계약 및 runtime 검증. 2026-10-18 운영 DB의 `benchmark_snapshots`는 0건이며 실제 historical series 수입은 자료 확보 후 진행. |
-| 06 | 부분 | `11f60a1` 현금/고정 80·20/직전 실제 venue 비중 모델 API와 dashboard 비교 표시. 실제 자료·비용 민감도 검증 남음. |
-| 07 | 부분 | `1315370` 및 후속 제출/동기화 경로 보완으로 broker execution ID별 부분체결·후행 commission을 멱등 보존한다. 2026-10-18 paper DB 541건 중 21건에만 명시 execution ID와 적용 가능한 USD commission이 있고, 시작 inventory 미상 종료 19건(AUD 9/USD 10)이 남아 과거 statement/초기 lot 대사가 필요하다. |
-| 08 | 부분 (coverage repair 적용·검증) | `8ab8820` 제한된 멱등 canonical 재집계·누락 감지. 2026-08-10~10-18 paper snapshot 19,899개 전체에 canonical row가 있음을 확인했다. 추가한 legacy row는 `BROKER_EQUITY_UNATTRIBUTED`로 보존하며 P0 NAV attribution은 02에 남는다. |
-| 09 | 부분 | `9286102` 결과 영속화·고정 분석 cutoff·신뢰도·환경 분리. API와 CLI 재계산이 공통 저장 helper로 전체 결과를 영속화한다. 고정 전체 입력/SQL/offline replay 및 workflow 저장은 남음. |
-| 10 | 부분 | `f556fe4`, `989af5f` 실제 pipeline/validator와 broker ack·명시적 execution별 영속 관측. submit 실패와 aggregate-only poller fill detail 부족은 UNOBSERVED로 기록한다. upstream screener 전체 모집단은 남음. |
-| 11 | 부분 | `fabedee` watchlist 변경 시 live horizon/exit 제약 유지. 서로 다른 horizon 추가 진입 및 전체 경로/당시 버전 대조 남음. |
-| 12 | 부분 | 읽기 전용 `/performance/sleeve-supply`와 Performance 탭이 네 sleeve의 후보 부재·data 결손·분류 오류·조건 미충족을 관측 근거와 함께 표시한다. 현재 watchlist/mark의 과거 상태와 LLM 이후 gate의 완전 재현은 남음. |
-| 13 | 부분 | 앱 시작 identity를 SystemEvent/health에 기록. 2026-10-16 paper API 재기동·`/health` 실제 확인 및 intraday 복구 후 runtime 확인은 완료했지만 실제 배포/OS process 시작의 독립 증명과 과거 9/23·10/7 cohort 원인 재현은 미확정. |
-| 14 | 부분 | `8ff33b6` 빈 LLM 응답 차단, cloud fail-closed/local 규칙 경계·0.50 휴리스틱 재현. `/intraday/evaluate` 기본 실 LLM 경로와 cloud/no-key scheduler fake 선택을 검증했다. `PAPER_AUTOMATED`에서도 빈 응답은 주문 없이 실패하며, 실패한 재분석은 횟수에 포함하지 않고 위험 이벤트를 재시도 가능하게 남긴다. 전진 운영 검증은 남음. |
-| 15 | 부분 | 읽기 전용 `/performance/cash-sleeve-targets`가 현금/슬리브 목표 편차·미달 금액·관측 기간·원인·예외·알림 후보를 반환하며 Performance 탭에 표시한다. 실제 운영 자료 검증 및 alert delivery는 남음. |
-| 16 | 부분 | `533b4a5` fresh AUD inventory의 시간가중 gross/cash·관측 최대·자료 coverage API. 신규 위험·체결 금액·UI 남음. |
-| 17 | 부분 | 읽기 전용 `/execution/au-order-path`가 persisted AU 주문·execution·broker event·lifecycle 증거로 계약/거래소/통화/최종 주문형/broker 결과/보호 상태를 분리한다. 실제 배포·계약/권한·broker 거절·보호 상태 증거 확인은 남음. |
-| 18 | 부분 | 읽기 전용 `/execution/reconciliation/monitor`가 persisted broker 보유·application position·working 보호주문·통화별 차입 증거를 provenance와 함께 대조한다. 전용 30개 및 후속 전체 회귀를 통과했다. 2026-10-18 paper JPM 564주/stop 564주와 AUD·USD 통화별 현금 증거를 직접 확인하고, 현재 monitor `RECONCILED`를 확인했다. dual-listed venue 및 FX 검증은 남음. |
-| 19 | 구현·자료 대기 | 발표/수정 시점이 보존된 금리·물가·고용·신용 과거 경로 필요. 현재 macro collector는 stub뿐임. |
-| 20 | 구현 대기 | 금리 정책 국면과 위험 국면의 별도 상태·금리 변경 원인/예상 대비 변화 필요. |
-| 21 | 구현·검증 대기 | 이전 상태·새 증거·전환/유지/불확실성 및 시점별 상태 기억 필요. |
-| 22 | 구현·검증 대기 | 추세 유지/약화/전환 및 진입·유지·청산 확인 조건의 shadow 비교 필요. |
-| 23 | 구현·검증 대기 | horizon별 시계열 요구·신호 시간척도 구분과 재현 필요. |
-| 24 | shadow 설계·검증 대기 | 단계 비중 조절 후보 비교. 즉시 손실/하드 위험 제약 유지 필요. |
-| 25 | 연구 검증 대기 | 사전 정의 예측 목표·지속 baseline·보정/비용 후 평가 필요. heuristic을 probability로 간주하지 않음. |
-| 26 | 연구 검증 대기 | 네 슬리브 vs 저회전 core+tactical 동일 입력/비용 비교와 자본 사용 명세 필요. |
-| 27 | 구현·검증 대기 | 실제 dated FX·평균 NAV·명확한 회전 정의/재진입·보호오류 비용 분리 필요. |
-| 28 | 부분 | `fabedee` horizon/보유시간 제약 덮어쓰기 수정. 당시 버전별 청산 사유·비용 후 분포 비교 남음. |
-| 29 | 부분 | `ab7107c` 새 진입 provenance 고정 및 현재 watchlist 기반 과거 FIFO 재분류 제거. legacy unknown 및 모든 경로 감사 남음. |
-| 30 | 연구·전진 검증 대기 | 동일 시점 입력·누출/비용 민감도·미사용 기간·paper forward sample 필요. |
-| 31 | 설계·검증 대기 | 사전 채택/중단/rollback 기준과 충분한 표본 필요. 우위/채택을 선언하지 않음. |
-| 32 | 부분 | `2e8f00d` NAV/native price 진단 표시 및 계산 문서 갱신. 목표/신뢰도/세 비교/설정의 전체 UI 통일 남음. |
+| 01 | 구현·실자료 수집 확인, 장기 coverage 검증 중 | `6c213a7` 실제 통화잔고와 aggregate 구분·raw tag 보존. 2026-10-16 운영 DB에 0015 적용 후 accountValues ledger의 currency snapshot 저장을 확인했다. 장기 수집 coverage가 남는다. |
+| 02 | 구현 완료·원본 statement 대기 | `d508572`, `5e72241` 동일 AUD 대사·statement 연결. 2026-10-01 paper 390개 snapshot에서 무포지션 사례를 재현했으나 당시 raw 통화증거·계좌 환경과 statement가 없어 NAV 원인은 미확정이다. |
+| 03 | 구현 완료·전진 coverage 검증 대기 | `617c220` US/AU 달력·완료 세션·UTC 토요일·누락 처리. 실제 조회에서 10/15 close mark 누락, 10/16 mark 수집을 확인했다. 누락은 currency-balance 테이블 부재로 sync transaction이 실패한 시간과 겹쳤다. 장기 forward coverage가 남는다. |
+| 04 | 계산 구현 완료·실자료 검증 대기 | `617c220`, `5e72241` 정확 subperiod TWR·일별 위험·unitized MDD. 실제 입출금/FX 명세 대사가 남는다. |
+| 05 | 수입 계약 구현·자료 대기 | `e932dff` AUD 배당 재투자·dated FX 증거 계약 및 runtime 검증. 2026-10-18 운영 DB의 `benchmark_snapshots`는 0건이며 실제 historical series 수입은 원자료 확보 후 진행한다. |
+| 06 | API/UI 구현·자료/비용 검증 대기 | `11f60a1` 현금/고정 80·20/직전 실제 venue 비중 모델 API와 dashboard 비교 표시. 실제 자료·비용 민감도 검증이 남는다. |
+| 07 | 체결 단위 수집 구현·legacy 대사 불완전 | `1315370` 및 후속 제출/동기화 경로가 broker execution ID별 부분체결·후행 commission을 멱등 보존한다. paper DB 541건 중 21건만 명시 execution ID와 적용 가능한 USD commission이 있고, 시작 inventory 미상 종료 19건(AUD 9/USD 10)의 과거 statement/초기 lot 대사가 필요하다. |
+| 08 | coverage repair 적용·검증 완료; NAV 귀속 제한은 02 | `8ab8820` 제한된 멱등 canonical 재집계·누락 감지. 2026-08-10~10-18 paper snapshot 19,899개 전체에 canonical row가 있음을 확인했다. 추가 legacy row는 `BROKER_EQUITY_UNATTRIBUTED`로 보존한다. 이 coverage 결과는 NAV attribution이 아니다. |
+| 09 | 저장 경로 구현·replay 범위 대기 | `9286102` 결과 영속화·고정 분석 cutoff·신뢰도·환경 분리. API와 CLI 재계산은 공통 helper로 전체 결과를 저장한다. 고정 전체 입력/SQL/offline replay 및 workflow 저장이 남는다. |
+| 10 | pipeline/broker 계측 구현·upstream population 대기 | `f556fe4`, `989af5f` pipeline/validator 및 broker ack·명시 execution별 영속 관측. submit 실패와 aggregate-only fill detail 부족은 UNOBSERVED로 남긴다. upstream screener 원 모집단은 계측되지 않았다. |
+| 11 | live horizon 보호 수정·cohort 대조 대기 | `fabedee` watchlist 변경 시 live horizon/exit 제약이 덮어써지지 않게 수정했다. 다른 horizon 추가 진입 및 전체 경로/당시 버전 대조는 남는다. |
+| 12 | 진단 API/UI 구현·과거 상태 재현 대기 | 읽기 전용 `/performance/sleeve-supply`와 Performance 탭이 후보 부재·data 결손·분류 오류·조건 미충족을 관측 근거와 함께 표시한다. 과거 watchlist/mark 상태와 LLM 이후 gate 전체 재현은 남는다. |
+| 13 | startup identity runtime 확인·배포 증명 대기 | 앱 시작 identity를 SystemEvent/health에 기록한다. 2026-10-16 paper API 재기동·`/health` 및 intraday 복구 후 runtime을 확인했다. OS process 시작의 독립 증명과 과거 9/23·10/7 cohort 원인은 미확정이다. |
+| 14 | fail-closed/scheduler 경로 검증·전진 운영 대기 | `8ff33b6` 빈 LLM 응답 차단, cloud/local 경계·0.50 사례 재현. API 기본 실 LLM, cloud/no-key scheduler fake 선택, `PAPER_AUTOMATED` 주문 차단 및 실패 위험 이벤트 재시도 보존을 검증했다. 운영 전진 검증은 남는다. |
+| 15 | 진단 API/UI 구현·운영 자료 및 alert delivery 대기 | `/performance/cash-sleeve-targets`가 목표 편차·미달액·관측 기간·원인·예외·알림 후보를 반환하고 Performance 탭에 표시한다. 실제 운영 자료 검증과 alert delivery가 남는다. |
+| 16 | inventory API 구현·위험/체결 상세와 UI 대기 | `533b4a5` fresh AUD inventory의 시간가중 gross/cash·관측 최대·coverage API. 신규 위험·체결 금액 및 UI가 남는다. |
+| 17 | 읽기 전용 진단 구현·실제 AU 주문 증거 대기 | `/execution/au-order-path`가 persisted AU 주문·execution·broker event·lifecycle의 계약/거래소/통화/주문형/broker 결과/보호 상태를 분리한다. 실제 계약/권한·broker 거절·보호 상태 evidence 확인이 남는다. |
+| 18 | paper 대사 전진 확인·dual-listed/FX 검증 대기 | `/execution/reconciliation/monitor`와 후속 회귀로 persisted broker holding/app position/working protection/currency borrow를 대조한다. 2026-10-18 paper JPM 564주와 stop 564주, AUD·USD 현금에서 `RECONCILED`를 확인했다. dual-listed venue와 FX 검증은 남는다. |
+| 19 | 과거 입력 자료 대기 | 발표/수정 시각이 보존된 금리·물가·고용·신용 경로가 필요하다. 현재 macro collector는 stub뿐이다. |
+| 20 | 구현 대기 | 금리 정책 국면과 위험 국면을 분리하고 금리 변경 원인/예상 대비 변화를 기록해야 한다. |
+| 21 | 구현·검증 대기 | 이전 상태와 새 증거를 결합하고 전환/유지/불확실성 및 시점별 상태를 기억해야 한다. |
+| 22 | shadow 검증 대기 | 추세 유지/약화/전환 및 진입·유지·청산 확인 조건을 비교해야 한다. |
+| 23 | 구현·검증 대기 | horizon별 시계열 요구와 신호 시간척도를 구분하고 재현해야 한다. |
+| 24 | shadow 설계·검증 대기 | 단계 비중 조절 후보를 비교하되 즉시 손실/하드 위험 제약은 유지해야 한다. |
+| 25 | 연구 검증 대기 | 사전 정의 예측 목표·지속 baseline·보정/비용 후 평가가 필요하다. 휴리스틱은 probability가 아니다. |
+| 26 | 연구 설계 대기 | 네 슬리브와 저회전 core+tactical을 동일 입력/비용으로 비교하고 자본 사용을 명세해야 한다. |
+| 27 | 구현·검증 대기 | 실제 dated FX·평균 NAV·회전/재진입 정의와 보호오류 비용 분리가 필요하다. |
+| 28 | horizon overwrite 결함 수정·결과 분석 대기 | `fabedee`의 horizon/보유시간 제약 덮어쓰기를 수정했다. 당시 버전별 청산 사유 및 비용 후 분포 비교가 남는다. |
+| 29 | 신규 provenance 구현·legacy 감사 대기 | `ab7107c` 새 진입 provenance 고정 및 현재 watchlist 기반 과거 FIFO 재분류 제거. legacy unknown과 전체 경로 감사가 남는다. |
+| 30 | 주문 없는 비교·전진 검증 대기 | 동일 시점 입력, 누출/비용 민감도, 최종 미사용 기간과 paper forward sample이 필요하다. |
+| 31 | 채택 기준 설계·표본 검증 대기 | 사전 채택/중단/rollback 기준과 충분한 표본이 필요하다. 우위/채택은 선언하지 않았다. |
+| 32 | dashboard 일부 반영·설정/문서 통일 대기 | `2e8f00d` NAV/native price 진단 및 계산 문서, 후속 35의 비교 UI, 후속 43의 capital diagnostics를 반영했다. 목표/신뢰도/세 비교/설정의 일관된 전체 UI 통일은 남는다. |
 
 운영 DB 읽기 확인에서는 기존 snapshot 19,010개에 raw_account_values가 없었고 0015 테이블도 미적용이었다. 따라서 새 코드 존재를 운영 수집 완료로 보지 않는다. 원본 statement 경로 질문은 응답 대기 중이며, 그동안 독립 구현/검증을 계속한다. 이후 이력의 숫자와 상태는 해당 시점의 기록이다.
 
@@ -337,3 +337,9 @@
 - Performance 탭에 최근 90일의 `/performance/cash-sleeve-targets`와 `/performance/sleeve-supply`를 연결했다. reconciled inventory 기준 현금 및 네 sleeve의 현재/목표 금액·비중·편차·미달/가용 금액, 관측 coverage·unknown 시간·계좌 환경을 표시한다. 진단 endpoint 오류는 기존 성과 패널 전체를 막지 않고 해당 진단 칸에서만 드러난다.
 - 후보 공급은 각 book의 주 원인·원인별 후보 수·재생 가능한 입력 수·entry funnel 관측 여부와 자료 제한(truncation)을 구분해 보여준다. 현재 roster를 과거 roster로 오해하지 않도록 한계를 표시하고, `SUPPLY_OK`를 LLM/위험/CIO 승인으로 간주하지 않는다. alert는 발송되지 않는 읽기 전용 후보라고 명시한다.
 - Dashboard route·공급 진단·현금/슬리브 API 회귀 3개 파일 **42 passed**. inline JavaScript `node --check`, Ruff 및 `git diff --check` 통과. 실제 자료 검증과 alert delivery는 여전히 남아 있다.
+
+## 후속 44 — 상태표를 구현·운영·자료 단계로 세분화
+
+- 상단 표의 여러 항목이 `부분`으로만 표시돼 구현 완료, 운영/전진 검증, 원자료 대기 상태를 구별할 수 없었다. backlog 원래 완료 조건과 후속 기록을 다시 대조해 01~32 상태를 각각 구체적인 milestone으로 바꿨다.
+- 08은 2026-08-10~10-18의 19,899개 snapshot canonical coverage repair가 적용·검증된 것으로 표시하고, NAV attribution 미완료는 별도 02에 남겼다. 그 외 항목도 코드 구현과 실자료·운영·연구 조건을 구분했으며, 열려 있는 완료 조건이 있는 항목을 backlog 전체 완료로 표시하지 않았다.
+- 상태표 기준일과 최신 관련 회귀 범위를 갱신했다. 문서 변경만 수행했으며 `git diff --check` 통과.
