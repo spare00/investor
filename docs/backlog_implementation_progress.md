@@ -13,7 +13,7 @@
 | 04 | 구현·실자료 검증 대기 | `617c220`, `5e72241` 정확 subperiod TWR·일별 위험·unitized MDD. 실제 입출금/FX 명세 대사 남음. |
 | 05 | 부분 | `e932dff` AUD 배당 재투자·dated FX 증거 계약 및 runtime 검증. 2026-10-18 운영 DB의 `benchmark_snapshots`는 0건이며 실제 historical series 수입은 자료 확보 후 진행. |
 | 06 | 부분 | `11f60a1` 현금/고정 80·20/직전 실제 venue 비중 모델 API와 dashboard 비교 표시. 실제 자료·비용 민감도 검증 남음. |
-| 07 | 부분 | `1315370` 및 후속 제출/동기화 경로 보완으로 broker execution ID별 부분체결·후행 commission을 멱등 보존한다. 초기 lot·실제 과거/statement 완전성 검증은 남음. |
+| 07 | 부분 | `1315370` 및 후속 제출/동기화 경로 보완으로 broker execution ID별 부분체결·후행 commission을 멱등 보존한다. 2026-10-18 paper DB 541건 중 21건에만 명시 execution ID와 적용 가능한 USD commission이 있고, 시작 inventory 미상 종료 19건(AUD 9/USD 10)이 남아 과거 statement/초기 lot 대사가 필요하다. |
 | 08 | 부분 | `8ab8820` 제한된 멱등 canonical 재집계·누락 감지. 운영 재집계 적용/검증 남음. |
 | 09 | 부분 | `9286102` 결과 영속화·고정 분석 cutoff·신뢰도·환경 분리. 고정 전체 입력/SQL/offline replay 및 비 API 저장 남음. |
 | 10 | 부분 | `f556fe4`, `989af5f` 실제 pipeline/validator와 broker ack·명시적 execution별 영속 관측. upstream screener 전체 모집단, 제출 실패 전 broker 결과와 aggregate-only poller detail은 남음. |
@@ -291,3 +291,9 @@
 - 운영 DB `benchmark_snapshots`를 읽기 전용 조회해 0행, 0개 symbol/source, 검증 가능한 AUD total-return point 0개를 확인했다. 프로젝트 작업공간에도 source document나 import manifest가 없어 05의 실제 시계열 연결은 자료 확보 전까지 대기다. benchmark 자료를 생성하거나 가격만으로 대체하지 않았다.
 - Dashboard 성과 탭에 세 비교 기준의 상태·수익률·구간 수와 API provenance JSON을 표시했다. 비교는 동일 완료 session의 AUD total-return 기준이며, 정책 포트폴리오의 SPY/QQQ/VAS/IOZ 각 20%와 AUD 현금 20%, 완료 endpoint 재조정 및 0 비용 모델 가정을 화면에 명시한다. 이는 실행 정책이 아니다.
 - `tests/unit/test_policy_comparisons.py`: 7 passed. `git diff --check` 통과. UI 검증용 backend regression만 실행했고, 운영 DB에는 쓰지 않았으며 비교 정책·주문 동작을 바꾸지 않았다.
+
+## 후속 36 — 07 paper executions·commission·FIFO coverage audit
+
+- Paper DB를 읽기 전용으로 집계했다. Execution 541행 중 520행은 broker execution ID와 commission이 모두 없다(2026-08 75, 09 431, 10월 legacy 14). 2026-10의 나머지 21행은 명시 execution ID와 USD commission을 보존하며, 모두 USD 자산 통화와 일치해 FIFO에 수수료로 적용 가능하다. FIFO 입력 누락/skip은 0행이다.
+- 전체 이력에서 종료 lot 401개, open lot 63개, 시작 inventory가 없어서 basis 미상인 매도 종료 19개(AUD 9, USD 10)를 확인했다. 이는 실현손익 0으로 채우지 않는다. 과거 520행을 개별 broker execution으로 소급 분해하거나 시작 lot를 재구성할 statement 증거는 확인되지 않아 재작성하지 않았다.
+- 체결-ID별 부분체결·지연 commission 경로는 기존 구현을 유지했다. `test_fifo_ledger.py`, `test_polled_partial_fills.py`, `test_broker_recon_perf.py`: 34 passed. `git diff --check` 통과. DB는 읽기만 했고 주문·체결·장부를 수정하지 않았다.
