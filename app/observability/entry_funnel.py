@@ -49,6 +49,7 @@ STATUS_UNOBSERVED = "UNOBSERVED"
 STATUSES: frozenset[str] = frozenset({STATUS_INPUT, STATUS_PASS, STATUS_DROP, STATUS_UNOBSERVED})
 
 STAGE_COLLECTION = "collection"
+STAGE_UPSTREAM_SCREENER = "upstream_screener"
 STAGE_UNIVERSE = "universe"
 STAGE_HORIZON = "horizon"
 STAGE_TAPE = "tape"
@@ -61,8 +62,10 @@ STAGE_VALIDATOR_RESULT = "validator_result"
 STAGE_BROKER_ACK = "broker_ack"
 STAGE_BROKER_EXECUTION = "broker_execution"
 
-#: Actual execution order (risk gate precedes the CIO plan).
+#: Chronological stage order; upstream screening has its own invocation and
+#: is not joined to the later pipeline invocation yet.
 STAGE_ORDER: tuple[str, ...] = (
+    STAGE_UPSTREAM_SCREENER,
     STAGE_COLLECTION,
     STAGE_UNIVERSE,
     STAGE_HORIZON,

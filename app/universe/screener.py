@@ -155,15 +155,72 @@ async def _fetch_missing_quotes(
     return out
 
 
+async def _record_screener_funnel(
+    session: AsyncSession,
+    symbols: list[str],
+    result: ScreenResult,
+    funnel_ctx: Any,
+) -> None:
+    """Persist the measured screener input and outcomes without affecting screening."""
+    from app.observability import entry_funnel as funnel
+    from app.observability.entry_funnel_store import record_funnel_events
+
+    events = [
+        funnel.stage_event(
+            funnel_ctx,
+            funnel.STAGE_UPSTREAM_SCREENER,
+            funnel.STATUS_INPUT,
+            reason="observed_bounded_candidate_population",
+            count=len(symbols),
+        )
+    ]
+    if result.source == "disabled":
+        unobserved = {symbol: "screener_disabled_pass_through" for symbol in result.passed}
+        passed: list[str] = []
+        dropped: dict[str, str] = {}
+    else:
+        no_data = set(result.skipped_no_data)
+        unobserved = {symbol: "quote_data_unavailable_fail_soft" for symbol in no_data}
+        passed = [symbol for symbol in result.passed if symbol not in no_data]
+        dropped = {
+            hit.symbol: "liquidity_rejected:" + ",".join(hit.reasons) for hit in result.rejected
+        }
+    events.extend(
+        funnel.symbol_events(
+            funnel_ctx,
+            funnel.STAGE_UPSTREAM_SCREENER,
+            passed=passed,
+            dropped=dropped,
+            pass_reason="liquidity_thresholds_passed",
+        )
+    )
+    events.extend(
+        funnel.stage_event(
+            funnel_ctx,
+            funnel.STAGE_UPSTREAM_SCREENER,
+            funnel.STATUS_UNOBSERVED,
+            reason=reason,
+            symbol=symbol,
+        )
+        for symbol, reason in unobserved.items()
+    )
+    await record_funnel_events(session, logger, lambda: events)
+
+
 async def screen_candidates(
     session: AsyncSession,
     settings: Settings,
     symbols: list[str],
+    *,
+    funnel_ctx: Any | None = None,
 ) -> ScreenResult:
     """Filter candidate symbols by liquidity bars."""
     ordered = [s.upper().strip() for s in symbols if s and str(s).strip()]
     if not settings.universe_screener_enabled:
-        return ScreenResult(passed=ordered, source="disabled")
+        result = ScreenResult(passed=ordered, source="disabled")
+        if funnel_ctx is not None:
+            await _record_screener_funnel(session, ordered, result, funnel_ctx)
+        return result
 
     snaps = await _latest_snapshots(session, ordered)
     missing = [s for s in ordered if s not in snaps]
@@ -224,9 +281,12 @@ async def screen_candidates(
         skipped=len(skipped),
         source=source,
     )
-    return ScreenResult(
+    result = ScreenResult(
         passed=passed,
         rejected=rejected,
         skipped_no_data=skipped,
         source=source,
     )
+    if funnel_ctx is not None:
+        await _record_screener_funnel(session, ordered, result, funnel_ctx)
+    return result

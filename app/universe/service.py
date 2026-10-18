@@ -186,7 +186,9 @@ class UniverseService:
         seed = set(combined_seed_pool(self.settings))
         membership = membership_symbols(self.settings)
         if screened is None:
-            passed, _ = await self._screened_candidate_pool()
+            passed, _ = await self._screened_candidate_pool(
+                record_funnel=True, funnel_purpose="watchlist_reconstitution"
+            )
             screened_set = {s.upper() for s in passed}
         else:
             screened_set = {s.upper() for s in screened}
@@ -755,12 +757,26 @@ class UniverseService:
         *,
         themes: list[str] | None = None,
         market_regime: str | None = None,
+        record_funnel: bool = False,
+        funnel_purpose: str = "universe_candidate_pool",
     ) -> tuple[list[str], dict[str, Any]]:
         ranked = self._candidate_pool(themes=themes, market_regime=market_regime)
         from app.universe.screener import screen_candidates
 
-        result = await screen_candidates(self.session, self.settings, ranked)
+        funnel_ctx = self._screener_funnel_context(funnel_purpose) if record_funnel else None
+        result = await screen_candidates(self.session, self.settings, ranked, funnel_ctx=funnel_ctx)
         return result.passed, result.to_dict()
+
+    def _screener_funnel_context(self, purpose: str) -> Any:
+        """Give a standalone universe-screen run its own honest invocation identity."""
+        from app.observability.entry_funnel import funnel_context
+
+        observed_at = utc_now()
+        return funnel_context(
+            run_ref=f"{purpose}:{uuid4()}",
+            observed_at=observed_at,
+            settings=self.settings,
+        )
 
     async def last_llm_refresh_at(self) -> datetime | None:
         """Most recent focus snapshot produced by Universe Manager (LLM)."""
@@ -893,7 +909,10 @@ class UniverseService:
             }
 
         screened, screen_meta = await self._screened_candidate_pool(
-            themes=themes, market_regime=market_regime
+            themes=themes,
+            market_regime=market_regime,
+            record_funnel=True,
+            funnel_purpose="universe_refresh",
         )
         recon = await self.reconstitute_watchlist(holdings=holdings or [], screened=set(screened))
         paused = list(
@@ -1027,7 +1046,12 @@ class UniverseService:
         if not symbols:
             return {"skipped": False, "paused": [], "checked": 0}
 
-        result = await screen_candidates(self.session, self.settings, symbols)
+        result = await screen_candidates(
+            self.session,
+            self.settings,
+            symbols,
+            funnel_ctx=self._screener_funnel_context("active_watchlist_hygiene"),
+        )
         reject_map = {h.symbol: h for h in result.rejected}
         now = utc_now()
         paused: list[dict[str, Any]] = []

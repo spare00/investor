@@ -109,6 +109,25 @@ async def funnel_report(
     execution_ids: set[str] = set()
     acknowledged_orders: set[str] = set()
     aggregate_fallbacks = 0
+    upstream_screener_events = [
+        row.context for row in rows if row.context.get("stage") == "upstream_screener"
+    ]
+    upstream_inputs = [
+        event
+        for event in upstream_screener_events
+        if event.get("status") == "INPUT" and event.get("count") is not None
+    ]
+    upstream_invocations = {
+        str(event.get("invocation_id"))
+        for event in upstream_screener_events
+        if event.get("invocation_id")
+    }
+    downstream_invocations = {
+        str(row.context.get("invocation_id"))
+        for row in rows
+        if row.context.get("stage") != "upstream_screener" and row.context.get("invocation_id")
+    }
+    upstream_linked = bool(upstream_invocations & downstream_invocations)
     for row in rows:
         event = row.context
         key = (
@@ -163,7 +182,37 @@ async def funnel_report(
             for key, count in counts.items()
         ],
         "events": [row.context for row in rows],
-        "coverage": "observed_pipeline_validator_broker_ack_and_broker_execution_stages",
+        "coverage": "entry_funnel_v1",
+        "upstream_screener": {
+            "status": (
+                "TRUNCATED"
+                if truncated
+                else "SYMBOL_FILTERED"
+                if symbol
+                else "OBSERVED"
+                if upstream_inputs
+                else "UNOBSERVED"
+            ),
+            "invocation_count": len(upstream_invocations),
+            "population_count": None
+            if symbol or truncated
+            else sum(int(event["count"]) for event in upstream_inputs),
+            "passed_symbol_events": sum(
+                event.get("status") == "PASS" for event in upstream_screener_events
+            ),
+            "rejected_symbol_events": sum(
+                event.get("status") == "DROP" for event in upstream_screener_events
+            ),
+            "unobserved_symbol_events": sum(
+                1
+                for event in upstream_screener_events
+                if event.get("status") == STATUS_UNOBSERVED and event.get("symbol")
+            ),
+            "linked_to_entry_pipeline": upstream_linked,
+        },
+        "linkage_gaps": (
+            [] if upstream_linked else ["upstream_screener_to_entry_pipeline_invocation"]
+        ),
         # Derived from the same bounded row set as `groups`; under truncation
         # these are partial counts, not a complete execution census.
         "broker_observations": {
@@ -172,7 +221,11 @@ async def funnel_report(
             "execution_detail_unobserved_events": aggregate_fallbacks,
         },
         "not_yet_instrumented": [
-            *["upstream_screener_population"],
+            *(
+                ["upstream_screener_population"]
+                if not symbol and not upstream_inputs and not truncated
+                else []
+            ),
             *([] if acknowledged_orders else ["broker_acknowledgements"]),
             *([] if execution_ids else ["fills"]),
         ],

@@ -2,17 +2,20 @@
 
 from __future__ import annotations
 
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from uuid import uuid4
 
 import pytest
 import pytest_asyncio
+from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker, create_async_engine
 
 import app.models  # noqa: F401
 from app.core.config import Settings, clear_settings_cache
 from app.core.database import Base
-from app.models import MarketSnapshot
+from app.models import MarketSnapshot, SystemEvent
+from app.observability import entry_funnel as funnel
+from app.observability.entry_funnel_store import funnel_report
 from app.universe.screener import evaluate_liquidity, screen_candidates
 
 
@@ -105,6 +108,101 @@ async def test_screen_candidates_uses_db_snapshots(session: AsyncSession) -> Non
     # Missing quote kept (offline-friendly) and listed in skipped
     assert "MISS" in result.passed
     assert "MISS" in result.skipped_no_data
+
+
+@pytest.mark.asyncio
+async def test_screen_candidates_records_population_and_outcomes(session: AsyncSession) -> None:
+    settings = Settings(
+        universe_screener_enabled=True,
+        universe_screener_min_avg_volume=1_000_000,
+        universe_screener_max_spread_bps=30,
+        universe_screener_fetch_live=False,
+    )
+    now = datetime.now(UTC)
+    session.add_all(
+        [
+            MarketSnapshot(
+                id=uuid4(),
+                symbol="GOOD",
+                as_of=now,
+                provider="test",
+                last=100.0,
+                avg_volume_20d=5_000_000,
+                spread_bps=10,
+            ),
+            MarketSnapshot(
+                id=uuid4(),
+                symbol="BAD",
+                as_of=now,
+                provider="test",
+                last=100.0,
+                avg_volume_20d=10_000,
+                spread_bps=80,
+            ),
+        ]
+    )
+    ctx = funnel.funnel_context(run_ref="universe_refresh:test", observed_at=now, settings=settings)
+
+    result = await screen_candidates(session, settings, ["GOOD", "BAD", "MISS"], funnel_ctx=ctx)
+
+    assert result.passed == ["GOOD", "MISS"]
+    rows = list(
+        (
+            await session.execute(
+                select(SystemEvent).where(SystemEvent.event_type == "entry_funnel")
+            )
+        ).scalars()
+    )
+    events = [row.context for row in rows]
+    assert all(event["stage"] == funnel.STAGE_UPSTREAM_SCREENER for event in events)
+    assert all(event["invocation_id"] == ctx.invocation_id for event in events)
+    assert all(event["workflow_id"] is None for event in events)
+    assert next(event for event in events if event["status"] == "INPUT")["count"] == 3
+    assert any(event["symbol"] == "GOOD" and event["status"] == "PASS" for event in events)
+    bad = next(event for event in events if event["symbol"] == "BAD")
+    assert bad["status"] == "DROP"
+    assert "insufficient_volume" in bad["reason"]
+    missing = next(event for event in events if event["symbol"] == "MISS")
+    assert missing["status"] == "UNOBSERVED"
+    assert missing["reason"] == "quote_data_unavailable_fail_soft"
+
+    report = await funnel_report(
+        session,
+        start=now - timedelta(days=1),
+        end=datetime.now(UTC) + timedelta(days=1),
+        limit=100,
+    )
+    assert report["upstream_screener"] == {
+        "status": "OBSERVED",
+        "invocation_count": 1,
+        "population_count": 3,
+        "passed_symbol_events": 1,
+        "rejected_symbol_events": 1,
+        "unobserved_symbol_events": 1,
+        "linked_to_entry_pipeline": False,
+    }
+    assert "upstream_screener_population" not in report["not_yet_instrumented"]
+    assert report["linkage_gaps"] == ["upstream_screener_to_entry_pipeline_invocation"]
+
+    symbol_report = await funnel_report(
+        session,
+        start=now - timedelta(days=1),
+        end=datetime.now(UTC) + timedelta(days=1),
+        limit=100,
+        symbol="GOOD",
+    )
+    assert symbol_report["upstream_screener"]["status"] == "SYMBOL_FILTERED"
+    assert symbol_report["upstream_screener"]["population_count"] is None
+
+    truncated_report = await funnel_report(
+        session,
+        start=now - timedelta(days=1),
+        end=datetime.now(UTC) + timedelta(days=1),
+        limit=1,
+    )
+    assert truncated_report["truncated"] is True
+    assert truncated_report["upstream_screener"]["status"] == "TRUNCATED"
+    assert truncated_report["upstream_screener"]["population_count"] is None
 
 
 @pytest.mark.asyncio

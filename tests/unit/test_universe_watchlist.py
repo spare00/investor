@@ -4,11 +4,13 @@ from __future__ import annotations
 
 import pytest
 import pytest_asyncio
+from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker, create_async_engine
 
 import app.models  # noqa: F401
 from app.core.config import Settings, clear_settings_cache
 from app.core.database import Base
+from app.models import SystemEvent
 from app.universe.horizons import UniverseHorizon, policy_for
 from app.universe.service import UniverseService
 
@@ -499,6 +501,22 @@ async def test_reconstitute_promotes_candidates_onto_watch(session: AsyncSession
     assert "JPM" in out["added"] or "JPM" in active
     entries = await svc.entry_universe(venue="US")
     assert {"SPY", "JPM", "CAT"} <= entries
+    recorded = list(
+        (
+            await session.execute(
+                select(SystemEvent).where(SystemEvent.event_type == "entry_funnel")
+            )
+        ).scalars()
+    )
+    events = [row.context for row in recorded]
+    assert len(events) == 3
+    assert all(event["stage"] == "upstream_screener" for event in events)
+    assert next(event for event in events if event["status"] == "INPUT")["count"] == 2
+    assert {event["symbol"] for event in events if event["status"] == "UNOBSERVED"} == {
+        "JPM",
+        "CAT",
+    }
+    assert all(event["run_ref"].startswith("watchlist_reconstitution:") for event in events)
 
 
 @pytest.mark.asyncio
@@ -541,3 +559,15 @@ async def test_fallback_refresh_reconstitutes_instead_of_keeping_seed(
         "JPM" in (result["focus"] or {}).get("symbols", [])
         or "JPM" in result["reconstitute"]["active"]
     )
+    recorded = list(
+        (
+            await session.execute(
+                select(SystemEvent).where(SystemEvent.event_type == "entry_funnel")
+            )
+        ).scalars()
+    )
+    events = [row.context for row in recorded]
+    assert len(events) == 2
+    assert next(event for event in events if event["status"] == "INPUT")["count"] == 1
+    assert next(event for event in events if event["status"] == "UNOBSERVED")["symbol"] == "JPM"
+    assert all(event["run_ref"].startswith("universe_refresh:") for event in events)
