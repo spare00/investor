@@ -11,8 +11,8 @@
 | 02 | 부분 | `d508572`, `5e72241` 동일 AUD 대사·statement 연결. 2026-10-01 paper 390개 snapshot에서 무포지션 사례를 재현했으나 당시 raw 통화증거·계좌 환경과 statement가 없어 NAV 원인은 미확정. 원본 statement 대사 남음. |
 | 03 | 부분 | `617c220` US/AU 달력·완료 세션·UTC 토요일·누락 처리. 실제 조회에서 10/15 close mark 누락, 10/16 mark 수집을 확인했다. 누락은 당시 currency-balance 테이블 부재로 broker sync transaction이 실패한 시간과 겹친다. 장기 forward coverage 남음. |
 | 04 | 구현·실자료 검증 대기 | `617c220`, `5e72241` 정확 subperiod TWR·일별 위험·unitized MDD. 실제 입출금/FX 명세 대사 남음. |
-| 05 | 부분 | `e932dff` AUD 배당 재투자·dated FX 증거 계약 및 runtime 검증. 실제 historical series 수입 남음. |
-| 06 | 부분 | `11f60a1` 현금/고정 80·20/직전 실제 venue 비중 모델 API. 실제 자료·비용 민감도·UI 남음. |
+| 05 | 부분 | `e932dff` AUD 배당 재투자·dated FX 증거 계약 및 runtime 검증. 2026-10-18 운영 DB의 `benchmark_snapshots`는 0건이며 실제 historical series 수입은 자료 확보 후 진행. |
+| 06 | 부분 | `11f60a1` 현금/고정 80·20/직전 실제 venue 비중 모델 API와 dashboard 비교 표시. 실제 자료·비용 민감도 검증 남음. |
 | 07 | 부분 | `1315370` 및 후속 제출/동기화 경로 보완으로 broker execution ID별 부분체결·후행 commission을 멱등 보존한다. 초기 lot·실제 과거/statement 완전성 검증은 남음. |
 | 08 | 부분 | `8ab8820` 제한된 멱등 canonical 재집계·누락 감지. 운영 재집계 적용/검증 남음. |
 | 09 | 부분 | `9286102` 결과 영속화·고정 분석 cutoff·신뢰도·환경 분리. 고정 전체 입력/SQL/offline replay 및 비 API 저장 남음. |
@@ -285,3 +285,9 @@
 - 9/1~10/18 요청의 canonical performance series는 실제로 766개 관측만 10/15~10/16에 제공했다. 결합 US/AU session 두 개 중 10/15 close mark는 없고, 10/16은 cutoff 20:00Z 이후 20:28:16Z 관측이 선택됐다. canonical DB의 10/15 close window에는 valuation 0개, 10/16에는 11개가 있었다.
 - 로그에서 10/15 `account_currency_balance_snapshots` 테이블 부재로 sync transaction이 실패한 사례 302건을 확인했다(17:39~22:40Z). 10/15 close window와 겹치는 19:50~20:40Z에도 매분 실패했고 그 구간 `positions_synced` 기록은 없다. 이 DB 오류가 해당 close mark 미수집의 운영 원인으로 확인됐다. 다음 날 close window에서는 실제 mark가 선택됐다.
 - 02는 historical Activity Statement의 실제 현금흐름·이자·배당·수수료·FX 증거가 없어 부분 상태다. 03은 누락 원인을 규명했지만 과거 session coverage는 복원되지 않으므로 이후 거래일의 forward 확인이 남는다. 조회는 읽기 전용이었고 기존 DB 이력이나 주문을 수정하지 않았다.
+
+## 후속 35 — 05 벤치마크 자료 coverage와 06 비교 화면
+
+- 운영 DB `benchmark_snapshots`를 읽기 전용 조회해 0행, 0개 symbol/source, 검증 가능한 AUD total-return point 0개를 확인했다. 프로젝트 작업공간에도 source document나 import manifest가 없어 05의 실제 시계열 연결은 자료 확보 전까지 대기다. benchmark 자료를 생성하거나 가격만으로 대체하지 않았다.
+- Dashboard 성과 탭에 세 비교 기준의 상태·수익률·구간 수와 API provenance JSON을 표시했다. 비교는 동일 완료 session의 AUD total-return 기준이며, 정책 포트폴리오의 SPY/QQQ/VAS/IOZ 각 20%와 AUD 현금 20%, 완료 endpoint 재조정 및 0 비용 모델 가정을 화면에 명시한다. 이는 실행 정책이 아니다.
+- `tests/unit/test_policy_comparisons.py`: 7 passed. `git diff --check` 통과. UI 검증용 backend regression만 실행했고, 운영 DB에는 쓰지 않았으며 비교 정책·주문 동작을 바꾸지 않았다.

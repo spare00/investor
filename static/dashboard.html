@@ -1294,6 +1294,10 @@
         <h2>Returns</h2>
         <div id="perfReturns" class="muted">Loading…</div>
       </section>
+      <section class="full">
+        <h2>Policy comparisons</h2>
+        <div id="perfComparisons" class="muted">Loading…</div>
+      </section>
       <section>
         <h2>Risk Metrics</h2>
         <div id="perfRisk" class="muted">Loading…</div>
@@ -4102,7 +4106,17 @@
     }
 
     async function refreshPerformance() {
-      const [portfolio, returns, risk, drawdowns, trades, feedback, execution, equityCurve] = await Promise.all([
+      const [
+        portfolio,
+        returns,
+        risk,
+        drawdowns,
+        trades,
+        feedback,
+        execution,
+        equityCurve,
+        comparisons,
+      ] = await Promise.all([
         fetchJson("/performance/portfolio"),
         fetchJson("/performance/returns"),
         fetchJson("/performance/risk"),
@@ -4111,6 +4125,7 @@
         fetchJson("/performance/feedback"),
         fetchJson("/performance/execution"),
         fetchJson(`/performance/equity-curve?period=${encodeURIComponent(equityChartPeriod)}`),
+        fetchJson("/performance/comparison-portfolios"),
       ]);
       renderEquityChart(equityCurve);
 
@@ -4143,6 +4158,23 @@
           kpiCard("Observations", fmtNum(returns.observation_count, 0)),
         ])}
         ${rawBlock(returns)}`);
+
+      const comparisonRows = [
+        ["Cash alternative", comparisons.cash_alternative],
+        ["Policy portfolio · 80/20", comparisons.policy_80_20],
+        ["Actual-weight diagnostic", comparisons.actual_weight_diagnostic],
+      ].map(([name, item]) => {
+        const available = item?.status === "AVAILABLE";
+        const value = available
+          ? fmtPct(item.return)
+          : `Unavailable · ${String(item?.reason || "not provided").replaceAll("_", " ")}`;
+        const intervals = available ? fmtNum(item.observation_count, 0) : "—";
+        return `<tr><td>${esc(name)}</td><td>${esc(value)}</td><td>${esc(intervals)}</td></tr>`;
+      }).join("");
+      renderMount("perfComparisons", `
+        <p class="muted">AUD total-return comparisons use the same completed account sessions. The policy holds 20% each in SPY, QQQ, VAS, and IOZ plus 20% AUD cash, rebalanced at each completed endpoint. Modeled rebalance costs are zero; this is not an execution policy.</p>
+        ${dataTable(["Comparison", "Return", "Intervals"], comparisonRows)}
+        ${rawBlock(comparisons)}`);
 
       renderMount("perfRisk", `
         ${kpiGrid([
