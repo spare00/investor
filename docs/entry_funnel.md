@@ -134,7 +134,8 @@ represented as detailed broker executions. From the broker-funnel rollout on
 all 21 explicit execution rows matched; no execution-detail UNOBSERVED event
 was present. The sample is early forward coverage, not a long-term rate.
 
-The same 90-day report has no upstream screener rows yet. The implementation
-is in the repository, but actual population coverage needs a later refresh to
-run after deployment. An absent input event is reported as UNOBSERVED, not as a
-measured population of zero.
+The same 90-day report has no upstream screener rows yet. On 2026-10-18 the API
+was restarted on checkout `f6bbf51`; health and the new report shape were
+verified, but no refresh was triggered during that smoke check. Actual
+population coverage still needs a later allowed refresh. An absent input event
+is reported as UNOBSERVED, not as a measured population of zero.

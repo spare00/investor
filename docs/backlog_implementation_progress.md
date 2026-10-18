@@ -16,7 +16,7 @@
 | 07 | 체결 단위 수집 구현·legacy 대사 불완전 | `1315370` 및 후속 제출/동기화 경로가 broker execution ID별 부분체결·후행 commission을 멱등 보존한다. paper DB 541건 중 21건만 명시 execution ID와 적용 가능한 USD commission이 있고, 시작 inventory 미상 종료 19건(AUD 9/USD 10)의 과거 statement/초기 lot 대사가 필요하다. |
 | 08 | coverage repair 적용·검증 완료; NAV 귀속 제한은 02 | `8ab8820` 제한된 멱등 canonical 재집계·누락 감지. 2026-08-10~10-18 paper snapshot 19,899개 전체에 canonical row가 있음을 확인했다. 추가 legacy row는 `BROKER_EQUITY_UNATTRIBUTED`로 보존한다. 이 coverage 결과는 NAV attribution이 아니다. |
 | 09 | 저장 경로 구현·replay 범위 대기 | `9286102` 결과 영속화·고정 분석 cutoff·신뢰도·환경 분리. API와 CLI 재계산은 공통 helper로 전체 결과를 저장한다. 고정 전체 입력/SQL/offline replay 및 workflow 저장이 남는다. |
-| 10 | pipeline/broker 계측·분석 연결 구현, upstream runtime/장기 coverage 대기 | `f556fe4`, `989af5f` pipeline/validator 및 broker ack·명시 execution별 영속 관측. 후속 45~46에서 screener 모집단과 `WorkflowService.run` 내 동일 workflow/funnel invocation ID 연결을 구현하고, 후속 49에서 screener 정책값을 config fingerprint에 포함했다. 2026-10-16~18 paper forward 확인은 제출 7/7 ACK 이벤트, 명시 execution 21/21 funnel 일치, execution-detail UNOBSERVED 0건이다. 90일 전체에는 ACK 이벤트가 없는 제출 주문 774건과 ID/source가 없는 legacy execution 520건이 있어 과거 coverage를 완료로 보지 않는다. 2026-10-18 런타임 확인에서 활성 API는 screener 계측 커밋 전 코드(`54c31f9`)였고, 당일 refresh도 `min_interval`로 skip됐다. 실제 upstream 모집단 관측을 위해 새 코드 배포 후 최소 갱신 간격이 지난 자연 refresh를 기다린다. |
+| 10 | pipeline/broker 계측·분석 연결 구현, upstream runtime/장기 coverage 대기 | `f556fe4`, `989af5f` pipeline/validator 및 broker ack·명시 execution별 영속 관측. 후속 45~46에서 screener 모집단과 `WorkflowService.run` 내 동일 workflow/funnel invocation ID 연결을 구현하고, 후속 49에서 screener 정책값을 config fingerprint에 포함했다. 후속 50에서 API를 `f6bbf51`로 재기동하고 health·funnel API 정상 응답을 확인했다. 2026-10-16~18 paper forward 확인은 제출 7/7 ACK 이벤트, 명시 execution 21/21 funnel 일치, execution-detail UNOBSERVED 0건이다. 90일 전체에는 ACK 이벤트가 없는 제출 주문 774건과 ID/source가 없는 legacy execution 520건이 있어 과거 coverage를 완료로 보지 않는다. 새 upstream 이벤트는 다음 허용된 자연 refresh 후 확인한다. |
 | 11 | live horizon 보호 수정·cohort 대조 대기 | `fabedee` watchlist 변경 시 live horizon/exit 제약이 덮어써지지 않게 수정했다. 다른 horizon 추가 진입 및 전체 경로/당시 버전 대조는 남는다. |
 | 12 | 진단 API/UI 구현·과거 상태 재현 대기 | 읽기 전용 `/performance/sleeve-supply`와 Performance 탭이 후보 부재·data 결손·분류 오류·조건 미충족을 관측 근거와 함께 표시한다. 과거 watchlist/mark 상태와 LLM 이후 gate 전체 재현은 남는다. |
 | 13 | startup identity runtime 확인·배포 증명 대기 | 앱 시작 identity를 SystemEvent/health에 기록한다. 2026-10-16 paper API 재기동·`/health` 및 intraday 복구 후 runtime을 확인했다. OS process 시작의 독립 증명과 과거 9/23·10/7 cohort 원인은 미확정이다. |
@@ -373,3 +373,9 @@
 - 완료 조건을 재검토하다 `config_hash` allowlist에서 후보 추가 정책, 스크리너 활성화, 거래량/스프레드/가격 기준, 실시간 시세 사용, 비유동 종목 pause 설정이 빠진 것을 확인했다. 따라서 같은 코드에서 이 정책만 바뀌면 funnel 이벤트의 설정 버전이 같게 보일 수 있었다.
 - 해당 비밀값 제외 scalar 설정을 provenance allowlist에 추가해 funnel 및 신규 entry provenance가 같은 정책 fingerprint를 쓰도록 했다. 각 설정 변경이 hash를 바꾸는 회귀를 추가했다. 후보 모집단 자체는 이벤트별 symbol/count로 보존하며 목록형 설정은 hash에 포함하지 않는다.
 - config/provenance·upstream screener·funnel report 회귀 3개 파일 **25 passed**, Ruff check/format 및 `git diff --check` 통과. 이 구현 gap은 닫혔으며, upstream runtime·장기 coverage는 배포 후 자연 refresh와 계속되는 paper 자료 확인만 남는다.
+
+## 후속 50 — 10 새 코드 재기동 및 읽기 전용 smoke 확인
+
+- API만 `scripts/stop.sh --force --api-only` 후 `scripts/start.sh`로 재기동하고 기존 `0.0.0.0:8000` bind를 유지했다. DB 관리는 비활성화했다. `/health`는 `ok`, checkout SHA `f6bbf51`, 시작 시각 `2026-10-18T11:01:10Z`, paper 모드, live 비허용, IBKR gateway 연결을 반환했다. config fingerprint는 스크리너 정책을 포함한 54개 필드다.
+- 스케줄러가 시작됐고 시작 직후 브로커 동기화는 1건 확인·오류 0건이었다. read-only funnel API는 새 upstream summary 형식(`UNOBSERVED`, 모집단 null)을 반환했다. 현재 보고서의 기존 이벤트는 이전 코드 버전이며 새 upstream 이벤트는 아직 없다.
+- 수동/강제 refresh는 실행하지 않았다. 실제 스크리너 모집단 기록과 장기 broker coverage는 다음 허용된 자연 refresh 및 paper 자료로 확인한다. 재기동 직후 확인 가능한 시작/헬스 오류는 없었다.
