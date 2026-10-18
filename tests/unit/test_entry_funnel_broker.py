@@ -27,6 +27,7 @@ from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker, create_async_engine
 
 from app.brokers.base import OrderRequest, OrderResult, OrderStatus
+from app.brokers.errors import BrokerError
 from app.core.config import Settings
 from app.core.database import Base
 from app.execution.order_manager import OrderManager
@@ -114,6 +115,14 @@ class _CannedBroker:
 
     async def get_order(self, broker_order_id: str) -> OrderResult:
         return self.result
+
+
+class _FailingBroker:
+    def __init__(self, error: Exception) -> None:
+        self.error = error
+
+    async def submit_order(self, request: OrderRequest) -> OrderResult:
+        raise self.error
 
 
 def _validation(*, key: str, qty: float = 75.0) -> ExecutionValidationResult:
@@ -376,6 +385,46 @@ async def test_a_rejected_order_is_an_observed_drop_at_the_ack_stage(
     assert acks[0]["order_id"] == str(row.id)
     # A rejected order never reached the execution stage; nothing is written there.
     assert await _funnel_rows(session, funnel.STAGE_BROKER_EXECUTION) == []
+
+
+@pytest.mark.parametrize(
+    ("error", "outcome", "reason"),
+    [
+        (
+            TimeoutError("broker response timed out"),
+            funnel.OUTCOME_SUBMIT_TIMEOUT,
+            "broker_submit_timeout_without_acknowledgement",
+        ),
+        (
+            BrokerError("ibkr_submit_failed:order rejected"),
+            funnel.OUTCOME_SUBMIT_FAILED,
+            "broker_submit_failed_without_acknowledgement",
+        ),
+    ],
+)
+@pytest.mark.asyncio
+async def test_submit_failure_is_unobserved_and_not_counted_as_broker_ack(
+    session: AsyncSession, error: Exception, outcome: str, reason: str
+) -> None:
+    om = OrderManager(
+        session,
+        broker=_FailingBroker(error),  # type: ignore[arg-type]
+        controls=TradingControls(),
+        settings=_exec_settings(),
+    )
+    row = (await om.submit_validated_intents(_validation(key=f"failure-{uuid4()}")))[0]
+
+    acknowledgements = await _funnel_rows(session, funnel.STAGE_BROKER_ACK)
+    assert len(acknowledgements) == 1
+    event = acknowledgements[0]
+    assert event["status"] == funnel.STATUS_UNOBSERVED
+    assert event["reason"] == reason
+    assert event["order_id"] == str(row.id)
+    assert event["event_id"] == funnel.observation_id(funnel.STAGE_BROKER_ACK, row.id, outcome)
+
+    report = await _report(session)
+    assert report["broker_observations"]["acknowledged_orders"] == 0
+    assert "broker_acknowledgements" in report["not_yet_instrumented"]
 
 
 @pytest.mark.asyncio

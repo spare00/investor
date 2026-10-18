@@ -389,6 +389,11 @@ class OrderManager:
                 context={"symbol": intent.symbol, "idempotency_key": intent.idempotency_key},
                 workflow_id=workflow_id,
             )
+            await self._record_submit_failure_funnel(
+                row,
+                outcome="submit_timeout",
+                reason="broker_submit_timeout_without_acknowledgement",
+            )
             logger.exception("broker_submit_timeout", symbol=intent.symbol)
             # Do not resubmit — recover via client order id / reconciliation
             if hasattr(self.broker, "get_order_by_client_id"):
@@ -407,6 +412,11 @@ class OrderManager:
                 message=str(exc),
                 context={"symbol": intent.symbol, "idempotency_key": intent.idempotency_key},
                 workflow_id=workflow_id,
+            )
+            await self._record_submit_failure_funnel(
+                row,
+                outcome="submit_failed",
+                reason="broker_submit_failed_without_acknowledgement",
             )
             # Expected reject (e.g. broker validation) — keep row rejected, continue batch.
             logger.error("broker_submit_failed", symbol=intent.symbol, error=str(exc)[:240])
@@ -436,6 +446,32 @@ class OrderManager:
             status=row.status,
         )
         return row
+
+    async def _record_submit_failure_funnel(self, row: Order, *, outcome: str, reason: str) -> None:
+        """Record a submission failure without claiming the broker acknowledged it."""
+        from app.observability import entry_funnel as funnel
+        from app.observability.entry_funnel_store import record_funnel_events
+
+        ctx = funnel.funnel_context(
+            run_ref=row.decision_id,
+            settings=self.settings,
+            venue=(row.raw_payload or {}).get("venue"),
+        )
+
+        def build() -> list[Any]:
+            return [
+                funnel.broker_ack_event(
+                    ctx,
+                    order_id=row.id,
+                    broker_order_id=row.broker_order_id,
+                    outcome=outcome,
+                    status=funnel.STATUS_UNOBSERVED,
+                    reason=reason,
+                    symbol=row.symbol,
+                )
+            ]
+
+        await record_funnel_events(self.session, logger, build)
 
     async def _record_broker_fills(self, row: Order, result: Any, *, event_ts: Any) -> None:
         """Record what the broker says traded, without inventing any of it.

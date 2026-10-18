@@ -76,8 +76,9 @@ venue and code/config version. `declared_population_sum` is kept distinct from
 event_count. Truncation is explicit; aggregates from a truncated query are
 partial and cannot be used as a complete funnel denominator.
 
-`broker_observations` reports `acknowledged_orders` (distinct order ids seen at
-`broker_ack`, not acknowledgement rows), distinct `explicit_broker_executions`
+`broker_observations` reports `acknowledged_orders` (distinct order ids with a
+broker response at `broker_ack`, including rejection and excluding UNOBSERVED
+submission failures), distinct `explicit_broker_executions`
 (order id plus broker execution id) and `execution_detail_unobserved_events`
 — execution-stage rows carrying no execution id, which are counted separately
 precisely because they are not executions. All three are derived from the same
@@ -88,13 +89,14 @@ in `not_yet_instrumented`; neither is inferred from the orders that exist.
 ## Known gaps
 
 Coverage still excludes the upstream screener's original population. A
-submission that timed out or raised a broker error returns before the broker
-stages are reached, so no acknowledgement is recorded for it; the existing
-`broker_submit_timeout` / `broker_submit_failed` system events remain the
-record of those cases. The intraday poller records acknowledgements and
-explicit executions only — when it is the first path to see an aggregate-only
-fill, no UNOBSERVED execution-stage row is written for that order, so
-`execution_detail_unobserved_events` depends on which path observed the fill.
-These are listed as not yet instrumented rather than reconstructed from
-downstream survivors. Order policy, risk thresholds and approval semantics are
-unchanged.
+submission timeout or `BrokerError` writes an `UNOBSERVED` broker-ack stage
+event with a stable order/outcome identity. It records that no broker outcome
+was observed through the submission call; it is not counted as an acknowledged
+order. The existing `broker_submit_timeout` / `broker_submit_failed` system
+events remain available for the detailed error. The intraday poller records
+acknowledgements and explicit executions only — when it is the first path to
+see an aggregate-only fill, no UNOBSERVED execution-stage row is written for
+that order, so `execution_detail_unobserved_events` depends on which path
+observed the fill. These gaps are listed as not yet instrumented rather than
+reconstructed from downstream survivors. Order policy, risk thresholds and
+approval semantics are unchanged.

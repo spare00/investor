@@ -15,6 +15,7 @@ from app.models import SystemEvent
 from app.observability.entry_funnel import (
     STAGE_BROKER_ACK,
     STAGE_BROKER_EXECUTION,
+    STATUS_UNOBSERVED,
     FunnelEvent,
     emit,
 )
@@ -126,7 +127,11 @@ async def funnel_report(
             declared_counts[key] += int(event["count"])
         versions.add((event.get("code_sha"), event.get("config_hash")))
         stage = event.get("stage")
-        if stage == STAGE_BROKER_ACK and event.get("order_id"):
+        if (
+            stage == STAGE_BROKER_ACK
+            and event.get("order_id")
+            and event.get("status") != STATUS_UNOBSERVED
+        ):
             acknowledged_orders.add(str(event["order_id"]))
         elif stage == STAGE_BROKER_EXECUTION:
             if event.get("execution_id"):

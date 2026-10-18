@@ -16,7 +16,7 @@
 | 07 | 부분 | `1315370` 및 후속 제출/동기화 경로 보완으로 broker execution ID별 부분체결·후행 commission을 멱등 보존한다. 2026-10-18 paper DB 541건 중 21건에만 명시 execution ID와 적용 가능한 USD commission이 있고, 시작 inventory 미상 종료 19건(AUD 9/USD 10)이 남아 과거 statement/초기 lot 대사가 필요하다. |
 | 08 | 부분 (coverage repair 적용·검증) | `8ab8820` 제한된 멱등 canonical 재집계·누락 감지. 2026-08-10~10-18 paper snapshot 19,899개 전체에 canonical row가 있음을 확인했다. 추가한 legacy row는 `BROKER_EQUITY_UNATTRIBUTED`로 보존하며 P0 NAV attribution은 02에 남는다. |
 | 09 | 부분 | `9286102` 결과 영속화·고정 분석 cutoff·신뢰도·환경 분리. API와 CLI 재계산이 공통 저장 helper로 전체 결과를 영속화한다. 고정 전체 입력/SQL/offline replay 및 workflow 저장은 남음. |
-| 10 | 부분 | `f556fe4`, `989af5f` 실제 pipeline/validator와 broker ack·명시적 execution별 영속 관측. upstream screener 전체 모집단, 제출 실패 전 broker 결과와 aggregate-only poller detail은 남음. |
+| 10 | 부분 | `f556fe4`, `989af5f` 실제 pipeline/validator와 broker ack·명시적 execution별 영속 관측. submit 실패는 UNOBSERVED로 별도 기록한다. upstream screener 전체 모집단과 aggregate-only poller detail은 남음. |
 | 11 | 부분 | `fabedee` watchlist 변경 시 live horizon/exit 제약 유지. 서로 다른 horizon 추가 진입 및 전체 경로/당시 버전 대조 남음. |
 | 12 | 부분 | 읽기 전용 `/performance/sleeve-supply`가 네 sleeve의 후보 부재·data 결손·분류 오류·조건 미충족을 재현 가능한 관측으로 구분. 현재 watchlist/mark와 LLM 이후 gate의 과거 완전 재현은 남음. |
 | 13 | 부분 | 앱 시작 identity를 SystemEvent/health에 기록. 2026-10-16 paper API 재기동·`/health` 실제 확인 및 intraday 복구 후 runtime 확인은 완료했지만 실제 배포/OS process 시작의 독립 증명과 과거 9/23·10/7 cohort 원인 재현은 미확정. |
@@ -310,3 +310,8 @@
 
 - `performance recalculate` CLI가 계산 결과를 출력만 하고 DB에 남기지 않던 경로를 보완했다. API와 CLI가 같은 row builder를 사용하며, CLI는 설정의 primary benchmark·risk-free rate를 계산에 전달하고 결과 전체를 커밋한다.
 - SQLite 회귀 테스트에서 CLI 호출 뒤 별도 세션으로 run을 다시 읽어 전체 JSON payload, 기간, 계산 버전, 처리 건수와 설정 입력을 확인한다. 성과 관련 테스트 7개 파일 87 passed, Ruff·format 및 `git diff --check` 통과. SQL 고정 입력 추출, offline replay, workflow 결과 저장 및 운영 전진 검증은 09의 남은 범위다.
+
+## 후속 39 — 10 broker submit 실패의 UNOBSERVED 계측
+
+- submit timeout 및 `BrokerError` 경로도 broker ack stage에 `UNOBSERVED` 진단을 남긴다. 이 기록은 broker 응답을 증명하지 않으며, funnel의 acknowledged-order 수에서도 제외한다. 기존 주문 상태·재시도/복구·broker 호출 동작은 바꾸지 않았다.
+- timeout/error 회귀는 stable event ID와 미관측 상태를 확인한다. 관련 order manager·AU order path·funnel 테스트 5개 파일 73 passed, Ruff·format 및 `git diff --check` 통과. upstream screener 모집단 및 poller가 aggregate-only fill을 먼저 관측한 경우의 detail 상태는 남아 있다.
