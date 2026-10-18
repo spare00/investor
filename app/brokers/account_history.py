@@ -46,7 +46,7 @@ def cash_balance_rows(account: dict[str, object]) -> list[dict[str, object]]:
                     {
                         "currency": ccy,
                         "value": value,
-                        "source_tag": str(raw.get("tag") or "CashBalance"),
+                        "source_tag": str(raw.get("source_tag") or raw.get("tag") or "CashBalance"),
                         "broker_as_of": raw.get("broker_as_of") or account.get("broker_as_of"),
                         "is_aggregate_fallback": False,
                     }

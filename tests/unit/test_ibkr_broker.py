@@ -336,6 +336,7 @@ async def test_account_cash_evidence_does_not_fabricate_currency_rows(
             ]
         )
     broker._account_summary_rows = AsyncMock(return_value=rows)
+    broker._account_value_rows = AsyncMock(return_value=[])
     account = await broker.get_account()
     assert account["cash"] == 0.0
     assert account["account_evidence_version"] == 1
@@ -350,3 +351,48 @@ async def test_account_cash_evidence_does_not_fabricate_currency_rows(
     assert [row for row in account["raw_account_values"] if row["tag"] == "ExchangeRate"] == [
         {"tag": "ExchangeRate", "currency": "USD", "value": "1.5", "broker_as_of": None}
     ]
+
+
+@pytest.mark.asyncio
+async def test_account_cash_evidence_uses_ibkr_native_currency_ledger_rows() -> None:
+    from types import SimpleNamespace
+    from unittest.mock import AsyncMock
+
+    from app.brokers.account_history import cash_balance_rows
+
+    broker = _paper_broker()
+    broker._ensure_connected = AsyncMock(return_value=object())
+    broker._account_id = lambda _ib: "DUTEST"
+    broker._account_summary_rows = AsyncMock(
+        return_value=[
+            SimpleNamespace(tag="NetLiquidation", value="991726.88", currency="AUD"),
+            SimpleNamespace(tag="TotalCashValue", value="714898.89", currency="AUD"),
+        ]
+    )
+    broker._account_value_rows = AsyncMock(
+        return_value=[
+            SimpleNamespace(tag="$LEDGER-CashBalance", value="322646.19", currency="AUD"),
+            SimpleNamespace(tag="$LEDGER-CashBalance", value="272472.63", currency="USD"),
+            SimpleNamespace(tag="$LEDGER-CashBalance", value="714898.89", currency="BASE"),
+            SimpleNamespace(tag="$LEDGER-ExchangeRate", value="1.4396041", currency="USD"),
+        ]
+    )
+
+    account = await broker.get_account()
+
+    assert account["cash"] == pytest.approx(714898.89)
+    assert account["cash_by_currency"] == {"AUD": 322646.19, "USD": 272472.63}
+    assert {
+        (row["tag"], row["currency"], row["value"], row.get("source_tag"))
+        for row in account["raw_account_values"]
+        if row["tag"] in {"CashBalance", "ExchangeRate"}
+    } == {
+        ("CashBalance", "AUD", "322646.19", "$LEDGER-CashBalance"),
+        ("CashBalance", "USD", "272472.63", "$LEDGER-CashBalance"),
+        ("ExchangeRate", "USD", "1.4396041", "$LEDGER-ExchangeRate"),
+    }
+    evidence = cash_balance_rows(account)
+    assert {(row["currency"], row["value"], row["source_tag"]) for row in evidence} == {
+        ("AUD", "322646.19", "$LEDGER-CashBalance"),
+        ("USD", "272472.63", "$LEDGER-CashBalance"),
+    }

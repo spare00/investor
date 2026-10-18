@@ -270,3 +270,9 @@
 - paper 전용 안전조건·564주 lifecycle·331.3669 stop·기존 376주 stop·취소 전 broker 보유 564주를 한 번 더 검사한 뒤 앱 보호주문 교체 경로를 실행했다. 기존 stop은 취소됐고 cancel 응답에는 fill이 없었다. 취소 직후 broker 보유도 564주로 재확인되어 같은 stop 가격의 564주 GTC stop을 제출했다. 새 broker permId `1086102661`, 주문 ID `1635`, 상태 `PreSubmitted`, remaining 564를 직접 조회했다. 앱/DB 주문 ID는 `332a0424-a349-4c80-b734-217fc55a2bf7`다.
 - 앱을 checkout `f00b085`로 재기동했다. `/health`, `/intraday/status`, `/execution/reconciliation/monitor`가 HTTP 200이며 paper mode, `live_trading_allowed=false`, IBKR gateway reachable을 확인했다. 직접 IBKR 조회에서 JPM 564주/stop 564주, API 대사에서 holding `MATCHED`, protection `COVERED`, uncovered 0을 확인했다.
 - API 전체 상태는 통화별 현금 원본 부족으로 `EVIDENCE_MISSING`이다. broker가 `TotalCashValue/AUD` 합산만 제공하고 통화별 CashBalance가 없어 AUD/USD 차입 여부는 여전히 판정할 수 없다. 전체 unit 테스트는 후속 31의 1,129 passed/2 skipped를 유지하며, 이번 formatter-only 변경 뒤 재실행하지 않았다.
+
+## 후속 33 — IBKR 통화별 ledger 원본 연결
+
+- 별도 IBKR paper `readonly=True` 조회에서 통화별 원본은 `accountValues`의 `$LEDGER-CashBalance` 및 `$LEDGER-ExchangeRate`로 제공됐다. 확인값은 AUD 322,646.19, USD 272,472.63, 환산 기준 `BASE` 714,898.8884, USD 환율 1.4396041이다. 일반 `accountSummary`는 `TotalCashValue/AUD` 714,898.89만 반환했다. 앞선 `EVIDENCE_MISSING`은 broker 데이터 부재가 아니라 adapter가 account-summary 결과만 저장한 수집 누락이었다.
+- IBKR adapter가 account-update ledger 행에서 실제 통화 `CashBalance`와 `ExchangeRate`를 정규화해 기존 payload·currency snapshot 경로에 연결한다. `BASE` 합계는 실제 통화 행에서 제외하고 원본 API tag는 provenance로 보존한다. 현재 관측된 AUD·USD 잔고는 양수여서 이번 스냅샷에는 외화 차입이 보이지 않는다.
+- 전용 broker·reconciliation·snapshot·NAV·cash-sleeve·accounting 경로 79 passed/1 skipped, Ruff 및 format 검사를 통과했다. 코드가 운영 앱에 반영되고 새 account snapshot이 저장되기 전까지 기존 monitor 결과는 갱신되지 않았으므로, paper 앱 재기동 뒤 수집·대사를 확인한다.

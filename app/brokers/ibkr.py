@@ -702,6 +702,10 @@ class IbkrBroker:
             await self._ib_wait(ib.accountSummaryAsync(account), label="accountSummary") or []
         )
 
+    async def _account_value_rows(self, ib: Any, account: str) -> list[Any]:
+        """Return the account-update cache, including IBKR's per-currency ledger rows."""
+        return list(ib.accountValues(account) or [])
+
     @staticmethod
     def _summary_map_from_rows(rows: list[Any]) -> dict[str, tuple[str, str]]:
         return {str(r.tag): (str(r.value), str(r.currency or "")) for r in rows}
@@ -710,32 +714,81 @@ class IbkrBroker:
     def _cash_by_currency_from_rows(rows: list[Any]) -> dict[str, float]:
         out: dict[str, float] = {}
         for r in rows:
-            if str(r.tag) != "CashBalance":
+            tag = str(r.get("tag") if isinstance(r, dict) else getattr(r, "tag", ""))
+            if tag != "CashBalance":
                 continue
-            ccy = str(r.currency or "").upper()
-            if not ccy:
+            ccy = str(
+                (r.get("currency") if isinstance(r, dict) else getattr(r, "currency", "")) or ""
+            ).upper()
+            if not ccy or ccy == "BASE":
                 continue
             try:
-                out[ccy] = float(r.value)
+                value = r.get("value") if isinstance(r, dict) else r.value
+                out[ccy] = float(value)
             except (TypeError, ValueError):
                 continue
         return out
+
+    @staticmethod
+    def _ledger_currency_rows(rows: list[Any]) -> list[dict[str, Any]]:
+        """Normalize native-currency ledger values while preserving the API tag."""
+        by_key: dict[tuple[str, str], dict[str, Any]] = {}
+        for row in rows:
+            source_tag = str(row.tag)
+            prefix = "$LEDGER-"
+            if not source_tag.startswith(prefix):
+                continue
+            tag = source_tag.removeprefix(prefix)
+            currency = str(row.currency or "").upper()
+            # BASE is the converted account total, not an actual currency leg.
+            if tag not in {"CashBalance", "ExchangeRate"} or not currency or currency == "BASE":
+                continue
+            by_key[(tag, currency)] = {
+                "tag": tag,
+                "currency": currency,
+                "value": str(row.value),
+                "source_tag": source_tag,
+                "broker_as_of": None,
+            }
+        return list(by_key.values())
 
     async def get_account(self) -> dict[str, object]:
         ib = await self._ensure_connected()
         account = self._account_id(ib)
         rows = await self._account_summary_rows(ib, account)
+        account_values = await self._account_value_rows(ib, account)
         summary = self._summary_map_from_rows(rows)
-        cash_by_currency = self._cash_by_currency_from_rows(rows)
-        cash_balance_rows = [
+        ledger_rows = self._ledger_currency_rows(account_values)
+        raw_account_values = [
             {
-                "tag": "CashBalance",
+                "tag": str(row.tag),
                 "currency": str(row.currency or "").upper(),
                 "value": str(row.value),
                 "broker_as_of": None,
             }
             for row in rows
-            if str(row.tag) == "CashBalance" and str(row.currency or "").strip()
+        ]
+        # The summary is primarily base-currency data. Native-currency ledger
+        # rows supersede a same-tag/currency summary row and retain their API tag.
+        for ledger_row in ledger_rows:
+            raw_account_values = [
+                existing
+                for existing in raw_account_values
+                if (existing["tag"], existing["currency"])
+                != (ledger_row["tag"], ledger_row["currency"])
+            ]
+            raw_account_values.append(ledger_row)
+        cash_by_currency = self._cash_by_currency_from_rows(raw_account_values)
+        cash_balance_rows = [
+            {
+                "tag": row["tag"],
+                "source_tag": row.get("source_tag") or row["tag"],
+                "currency": row["currency"],
+                "value": row["value"],
+                "broker_as_of": row.get("broker_as_of"),
+            }
+            for row in raw_account_values
+            if row["tag"] == "CashBalance" and str(row["currency"] or "").strip().upper() != "BASE"
         ]
 
         def _val(tag: str, default: float = 0.0) -> float:
@@ -766,15 +819,7 @@ class IbkrBroker:
             "base_currency": currency,
             "cash_by_currency": cash_by_currency,
             "cash_balance_rows": cash_balance_rows,
-            "raw_account_values": [
-                {
-                    "tag": str(row.tag),
-                    "currency": str(row.currency or "").upper(),
-                    "value": str(row.value),
-                    "broker_as_of": None,
-                }
-                for row in rows
-            ],
+            "raw_account_values": raw_account_values,
             "account_evidence_version": 1,
             "environment": "paper",
             "long_market_value": _val("GrossPositionValue"),
