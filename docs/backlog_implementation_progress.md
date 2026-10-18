@@ -15,7 +15,7 @@
 | 06 | 부분 | `11f60a1` 현금/고정 80·20/직전 실제 venue 비중 모델 API와 dashboard 비교 표시. 실제 자료·비용 민감도 검증 남음. |
 | 07 | 부분 | `1315370` 및 후속 제출/동기화 경로 보완으로 broker execution ID별 부분체결·후행 commission을 멱등 보존한다. 2026-10-18 paper DB 541건 중 21건에만 명시 execution ID와 적용 가능한 USD commission이 있고, 시작 inventory 미상 종료 19건(AUD 9/USD 10)이 남아 과거 statement/초기 lot 대사가 필요하다. |
 | 08 | 부분 (coverage repair 적용·검증) | `8ab8820` 제한된 멱등 canonical 재집계·누락 감지. 2026-08-10~10-18 paper snapshot 19,899개 전체에 canonical row가 있음을 확인했다. 추가한 legacy row는 `BROKER_EQUITY_UNATTRIBUTED`로 보존하며 P0 NAV attribution은 02에 남는다. |
-| 09 | 부분 | `9286102` 결과 영속화·고정 분석 cutoff·신뢰도·환경 분리. 고정 전체 입력/SQL/offline replay 및 비 API 저장 남음. |
+| 09 | 부분 | `9286102` 결과 영속화·고정 분석 cutoff·신뢰도·환경 분리. API와 CLI 재계산이 공통 저장 helper로 전체 결과를 영속화한다. 고정 전체 입력/SQL/offline replay 및 workflow 저장은 남음. |
 | 10 | 부분 | `f556fe4`, `989af5f` 실제 pipeline/validator와 broker ack·명시적 execution별 영속 관측. upstream screener 전체 모집단, 제출 실패 전 broker 결과와 aggregate-only poller detail은 남음. |
 | 11 | 부분 | `fabedee` watchlist 변경 시 live horizon/exit 제약 유지. 서로 다른 horizon 추가 진입 및 전체 경로/당시 버전 대조 남음. |
 | 12 | 부분 | 읽기 전용 `/performance/sleeve-supply`가 네 sleeve의 후보 부재·data 결손·분류 오류·조건 미충족을 재현 가능한 관측으로 구분. 현재 watchlist/mark와 LLM 이후 gate의 과거 완전 재현은 남음. |
@@ -305,3 +305,8 @@
 - 추가된 19,121행 모두 raw snapshot과 equity·cash·source ID가 일치하고 `BROKER_EQUITY_UNATTRIBUTED` 표식을 가졌다. 성과 서비스 `_equity_curve`도 canonical 경로에서 19,899개를 반환했다. 이 coverage repair는 누락 NAV component를 복원하지 않으므로 02의 대사 완료를 뜻하지 않는다.
 - 재집계 후 `returns_summary`는 intraday 19,899개를 읽고 완료 세션 37개를 선택했다. 13개 완료 세션 날짜(10-15 포함)는 여전히 close mark 누락으로 표시된다. 외부 cash-flow statement와 검증된 benchmark가 없어 TWR·상대성과는 계속 unavailable이며, repair는 이 값을 추정하지 않았다.
 - 전체 apply/verification JSON: `/private/tmp/investor-reaggregation-2026-08-10_2026-10-15.json`. `tests/unit/test_valuation_reaggregation.py`: 24 passed; `git diff --check` 통과. 재집계는 paper DB의 canonical valuation만 추가했으며 주문·체결·전략 기록은 변경하지 않았다.
+
+## 후속 38 — 09 CLI 재계산 결과 영속화
+
+- `performance recalculate` CLI가 계산 결과를 출력만 하고 DB에 남기지 않던 경로를 보완했다. API와 CLI가 같은 row builder를 사용하며, CLI는 설정의 primary benchmark·risk-free rate를 계산에 전달하고 결과 전체를 커밋한다.
+- SQLite 회귀 테스트에서 CLI 호출 뒤 별도 세션으로 run을 다시 읽어 전체 JSON payload, 기간, 계산 버전, 처리 건수와 설정 입력을 확인한다. 성과 관련 테스트 7개 파일 87 passed, Ruff·format 및 `git diff --check` 통과. SQL 고정 입력 추출, offline replay, workflow 결과 저장 및 운영 전진 검증은 09의 남은 범위다.

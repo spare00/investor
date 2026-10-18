@@ -22,8 +22,8 @@ from app.observability.sleeve_supply_store import (
 )
 from app.performance.service import (
     PerformanceService,
+    calculation_run_record,
     result_from_run_payload,
-    run_payload,
 )
 from app.providers.registry import list_providers
 
@@ -388,18 +388,7 @@ async def performance_recalculate(
         )
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
-    run_row = MetricCalculationRun(
-        id=UUID(result["run_id"]),
-        metric_scope="portfolio",
-        period_start=start,
-        period_end=end,
-        started_at=datetime.fromisoformat(result["started_at"]),
-        completed_at=datetime.fromisoformat(result["completed_at"]),
-        status=result["status"],
-        calculation_version=result["calculation_version"],
-        records_processed=result.get("records_processed", 0),
-        payload=run_payload(result),
-    )
+    run_row = calculation_run_record(result, period_start=start, period_end=end)
     session.add(run_row)
     await session.commit()
     return {"run_id": result["run_id"], "status": "completed", "result": run_row.payload["result"]}

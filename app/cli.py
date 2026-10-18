@@ -705,13 +705,14 @@ async def _providers_reliability() -> dict:
 async def _performance_cmd(cmd: str) -> dict:
     from datetime import UTC, datetime
 
-    from app.performance.service import PerformanceService
+    from app.performance.service import PerformanceService, calculation_run_record
 
     end = datetime.now(UTC)
     start = end - timedelta(days=90)
     factory = get_session_factory()
+    settings = get_settings()
     async with factory() as session:
-        svc = PerformanceService(session, settings=get_settings())
+        svc = PerformanceService(session, settings=settings)
         if cmd == "portfolio":
             result = await svc.portfolio_summary(start, end)
         elif cmd == "risk":
@@ -723,7 +724,14 @@ async def _performance_cmd(cmd: str) -> dict:
         elif cmd == "agents":
             result = await svc.agents(start, end)
         elif cmd == "recalculate":
-            result = await svc.recalculate(start, end)
+            result = await svc.recalculate(
+                start,
+                end,
+                benchmark_name=settings.primary_benchmark or "SPY",
+                risk_free_rate=settings.risk_free_rate_annual,
+            )
+            session.add(calculation_run_record(result, period_start=start, period_end=end))
+            await session.commit()
         else:
             raise SystemExit(f"unknown performance command: {cmd}")
         return result

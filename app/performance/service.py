@@ -30,6 +30,7 @@ from app.models import (
     DailyWorkflowRun,
     DecisionEvaluationRecord,
     MarketSnapshot,
+    MetricCalculationRun,
     PortfolioSnapshot,
     PortfolioValuationRecord,
     PositionLifecycle,
@@ -146,6 +147,27 @@ def run_payload(result: Mapping[str, Any]) -> dict[str, Any]:
         "schema_version": RUN_PAYLOAD_SCHEMA_VERSION,
         "result": _jsonable(dict(result)),
     }
+
+
+def calculation_run_record(
+    result: Mapping[str, Any], *, period_start: datetime, period_end: datetime
+) -> MetricCalculationRun:
+    """Build the durable row shared by API and non-API recalculation callers.
+
+    The caller owns the session transaction and commit boundary.
+    """
+    return MetricCalculationRun(
+        id=UUID(str(result["run_id"])),
+        metric_scope="portfolio",
+        period_start=period_start,
+        period_end=period_end,
+        started_at=datetime.fromisoformat(str(result["started_at"])),
+        completed_at=datetime.fromisoformat(str(result["completed_at"])),
+        status=str(result["status"]),
+        calculation_version=str(result["calculation_version"]),
+        records_processed=int(result.get("records_processed", 0)),
+        payload=run_payload(result),
+    )
 
 
 def result_from_run_payload(payload: Any) -> dict[str, Any] | None:

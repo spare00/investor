@@ -19,6 +19,8 @@ from fastapi.testclient import TestClient
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker, create_async_engine
 from sqlalchemy.pool import NullPool
 
+import app.cli as cli
+from app.core.config import Settings
 from app.core.database import Base, get_db_session
 from app.main import app as fastapi_app
 from app.models import MetricCalculationRun, PortfolioSnapshot
@@ -323,6 +325,74 @@ def test_persisted_run_is_served_without_recalculation(http_client, monkeypatch)
     assert body["result"]["trades"] == _jsonable(created["result"]["trades"])
     # Served straight from storage as strict JSON.
     assert json.dumps(body["result"], allow_nan=False)
+
+
+def test_cli_recalculate_persists_full_result_with_configured_inputs(tmp_path, monkeypatch) -> None:
+    url = f"sqlite+aiosqlite:///{tmp_path / 'cli-runs.db'}"
+    engine = create_async_engine(url, poolclass=NullPool)
+
+    async def _prepare() -> None:
+        async with engine.begin() as conn:
+            await conn.run_sync(Base.metadata.create_all)
+
+    asyncio.run(_prepare())
+    factory = async_sessionmaker(engine, expire_on_commit=False)
+    settings = Settings(app_env="test", primary_benchmark="QQQ", risk_free_rate_annual=0.035)
+    monkeypatch.setattr(cli, "get_session_factory", lambda: factory)
+    monkeypatch.setattr(cli, "get_settings", lambda: settings)
+
+    result_id = uuid4()
+    started_at = START
+    completed_at = START + timedelta(minutes=1)
+
+    async def _recalculate(
+        _service,
+        period_start: datetime,
+        period_end: datetime,
+        *,
+        benchmark_name: str,
+        risk_free_rate: float,
+    ) -> dict:
+        assert period_end - period_start == timedelta(days=90)
+        assert benchmark_name == "QQQ"
+        assert risk_free_rate == 0.035
+        return {
+            "run_id": str(result_id),
+            "status": "completed",
+            "started_at": started_at.isoformat(),
+            "completed_at": completed_at.isoformat(),
+            "calculation_version": "test-version",
+            "records_processed": 3,
+            "period_start": period_start.isoformat(),
+            "period_end": period_end.isoformat(),
+            "benchmark": benchmark_name,
+            "risk_free_rate": risk_free_rate,
+            "risk": {"observations": 3},
+        }
+
+    monkeypatch.setattr(PerformanceService, "recalculate", _recalculate)
+    try:
+        returned = asyncio.run(cli._performance_cmd("recalculate"))
+
+        async def _load() -> MetricCalculationRun | None:
+            async with factory() as session:
+                return await session.get(MetricCalculationRun, result_id)
+
+        row = asyncio.run(_load())
+    finally:
+        asyncio.run(engine.dispose())
+
+    assert returned["run_id"] == str(result_id)
+    assert row is not None
+    assert row.status == "completed"
+    assert row.calculation_version == "test-version"
+    assert row.records_processed == 3
+    assert row.period_start.replace(tzinfo=UTC) == datetime.fromisoformat(returned["period_start"])
+    assert row.period_end.replace(tzinfo=UTC) == datetime.fromisoformat(returned["period_end"])
+    stored = result_from_run_payload(row.payload)
+    assert stored == _jsonable(returned)
+    assert stored["benchmark"] == "QQQ"
+    assert stored["risk_free_rate"] == 0.035
 
 
 def test_missing_run_is_404(http_client) -> None:
