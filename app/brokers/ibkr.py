@@ -7,6 +7,7 @@ Passwords stay in Gateway — this process only uses host/port/clientId/account.
 from __future__ import annotations
 
 import asyncio
+import hashlib
 import math
 import sys
 from datetime import UTC, datetime
@@ -36,6 +37,15 @@ _TERMINAL = frozenset(
 
 # TWS sends ``DBL_MAX`` for "field not set"; it is finite, so isfinite is not enough.
 UNSET_DOUBLE = sys.float_info.max
+
+
+def _order_ref(key: str) -> str:
+    # Sized protective stops share the lifecycle prefix but are different
+    # intents. Truncation discards both price and size. Legacy keys retain
+    # their existing reference so outstanding orders remain discoverable.
+    if key.startswith("protect-stop:") and len(key.split(":")) == 4:
+        return "ps2-" + hashlib.sha256(key.encode()).hexdigest()[:28]
+    return key[:32]
 
 
 def finite_or_none(value: Any) -> float | None:
@@ -243,7 +253,7 @@ class IbkrBroker:
         order.outsideRth = bool(self.settings.enable_extended_hours_orders)
         if request.idempotency_key:
             # IB orderRef is free-form; keep short for gateway UIs.
-            order.orderRef = request.idempotency_key[:32]
+            order.orderRef = _order_ref(request.idempotency_key)
         account = (self.settings.ibkr_account or "").strip()
         if account:
             order.account = account
@@ -597,7 +607,7 @@ class IbkrBroker:
 
     async def get_order_by_client_id(self, client_order_id: str) -> OrderResult | None:
         ib = await self._ensure_connected()
-        key = (client_order_id or "")[:32]
+        key = _order_ref(client_order_id or "")
         for trade in list(ib.trades()) + list(ib.openTrades()):
             ref = getattr(trade.order, "orderRef", "") or ""
             if ref == key:

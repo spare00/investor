@@ -93,6 +93,53 @@ def _paper_broker() -> IbkrBroker:
     )
 
 
+@pytest.mark.asyncio
+async def test_sized_stop_refs_distinguish_price_and_quantity_during_recovery() -> None:
+    broker = _paper_broker()
+    prefix = "protect-stop:df33eb3e-b7f8-4a20-a454-7fbeb4a7e1c0:"
+    keys = [
+        prefix + "331.3669:376.00000000",
+        prefix + "331.3669:564.00000000",
+        prefix + "333.0000:564.00000000",
+        prefix + "331.3669",
+    ]
+    trades = []
+    for index, key in enumerate(keys):
+        order = broker._build_order(
+            OrderRequest(
+                symbol="JPM",
+                side=OrderSide.SELL,
+                qty=564,
+                order_type="stop",
+                stop_price=331.3669,
+                idempotency_key=key,
+            )
+        )
+        trade = _Trade(order, _Contract(currency="USD", exchange="NYSE"))
+        trade.orderStatus.permId = 100 + index
+        trades.append(trade)
+    refs = [t.order.orderRef for t in trades]
+    assert len(set(refs)) == 4
+    assert all(len(ref) <= 32 for ref in refs)
+    assert refs[-1] == keys[-1][:32]
+
+    class Gateway(_FakeIB):
+        def trades(self):
+            return trades
+
+        def openTrades(self):
+            return trades
+
+    _install_fake_gateway(broker, Gateway(), _Contract())
+    for index, key in enumerate(keys):
+        result = await broker.get_order_by_client_id(key)
+        assert result is not None
+        assert result.broker_order_id == str(100 + index)
+    # A missing replacement cannot accidentally recover its older stop
+    # through their shared, truncated lifecycle prefix.
+    assert await broker.get_order_by_client_id(prefix + "331.3669:188.00000000") is None
+
+
 def _install_fake_gateway(
     broker: IbkrBroker,
     ib: _FakeIB,

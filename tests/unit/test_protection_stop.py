@@ -27,6 +27,17 @@ from app.models import Order, PositionLifecycle
 NOW = datetime(2026, 9, 26, 15, 0, tzinfo=UTC)
 
 
+@pytest.fixture(autouse=True)
+def _reset_controls():
+    from app.execution.safety_controls import trading_controls
+
+    trading_controls.clear_emergency()
+    trading_controls.resume()
+    yield
+    trading_controls.clear_emergency()
+    trading_controls.resume()
+
+
 @pytest_asyncio.fixture
 async def session() -> AsyncSession:
     engine = create_async_engine("sqlite+aiosqlite:///:memory:")

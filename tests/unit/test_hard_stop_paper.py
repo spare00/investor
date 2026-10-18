@@ -446,6 +446,7 @@ async def test_resting_protection_stop_when_not_triggered(
     settings = _armed()
     broker = MockBroker(seed=7, starting_cash=50_000, allow_short=False)
     broker.prices["SPY"] = 100.0
+    broker.positions["SPY"] = {"symbol": "SPY", "qty": 10, "venue": "US"}
     monkeypatch.setattr("app.brokers.factory.get_broker", lambda _s=None: broker)
     monkeypatch.setattr("app.execution.order_manager.get_broker", lambda _s=None: broker)
     session.add(
