@@ -93,6 +93,14 @@ CONFIG_ALLOWLIST: tuple[str, ...] = (
     "universe_mode",
     "universe_focus_limit",
     "universe_watchlist_limit",
+    "universe_allow_candidate_adds",
+    # Upstream screener policy and observation-source controls
+    "universe_screener_enabled",
+    "universe_screener_min_avg_volume",
+    "universe_screener_max_spread_bps",
+    "universe_screener_min_price",
+    "universe_screener_fetch_live",
+    "universe_screener_pause_illiquid",
 )
 
 _SECRET_NAME = re.compile(

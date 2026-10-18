@@ -3,7 +3,8 @@
 New order intents freeze an `entry_provenance_v1` record when created:
 
 - code SHA (`INVESTOR_CODE_SHA`, otherwise repository HEAD, otherwise unknown);
-- SHA256 and field names of an explicit nonsecret settings allowlist;
+- SHA256 and field names of an explicit nonsecret settings allowlist, including
+  universe candidate-add policy and upstream screener thresholds/source controls;
 - assigned horizon, timing/source/trend attribution and the actual CIO entry plan;
 - available decision/model/prompt hash/version and decision timestamp.
 

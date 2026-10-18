@@ -111,6 +111,18 @@ def test_config_hash_ignores_field_order_and_moves_with_risk_config() -> None:
     assert config_hash(_settings(max_open_positions=3)) != config_hash(base)
 
 
+def test_config_hash_moves_with_upstream_screener_policy() -> None:
+    base = _settings()
+
+    assert config_hash(_settings(universe_allow_candidate_adds=False)) != config_hash(base)
+    assert config_hash(_settings(universe_screener_enabled=False)) != config_hash(base)
+    assert config_hash(_settings(universe_screener_min_avg_volume=2_000_000)) != config_hash(base)
+    assert config_hash(_settings(universe_screener_max_spread_bps=25)) != config_hash(base)
+    assert config_hash(_settings(universe_screener_min_price=10)) != config_hash(base)
+    assert config_hash(_settings(universe_screener_fetch_live=True)) != config_hash(base)
+    assert config_hash(_settings(universe_screener_pause_illiquid=False)) != config_hash(base)
+
+
 def test_secrets_are_never_hashed_or_stored() -> None:
     settings = _settings()
     fields = allowlisted_config(settings)
