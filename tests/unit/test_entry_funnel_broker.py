@@ -323,16 +323,10 @@ async def test_order_aggregate_fill_is_an_unobserved_execution_stage(
 
 
 @pytest.mark.asyncio
-async def test_poll_observed_aggregate_fill_records_the_ack_but_no_execution_row(
+async def test_poll_observed_aggregate_fill_records_unobserved_execution_detail(
     session: AsyncSession,
 ) -> None:
-    """Documented gap: the poller records only facts it observed directly.
-
-    When the poller is the first path to see an aggregate-only fill it writes
-    the acknowledgement but no UNOBSERVED execution-stage row, unlike the
-    submission path. Pinned here so the asymmetry in
-    ``execution_detail_unobserved_events`` is a known contract, not a surprise.
-    """
+    """The poller records missing fill detail without treating an aggregate as an execution."""
     row = _accepted_order()
     session.add(row)
     await session.flush()
@@ -340,14 +334,22 @@ async def test_poll_observed_aggregate_fill_records_the_ack_but_no_execution_row
     aggregate = _result(raw={"execution_id": "AGG-9", "symbol": "CBA"})
 
     assert await proc.apply_remote_status(row, "filled", aggregate) == "updated"
+    assert await proc.apply_remote_status(row, "filled", aggregate) == "unchanged"
 
     assert len(await _funnel_rows(session, funnel.STAGE_BROKER_ACK)) == 1
-    assert await _funnel_rows(session, funnel.STAGE_BROKER_EXECUTION) == []
+    details = await _funnel_rows(session, funnel.STAGE_BROKER_EXECUTION)
+    assert len(details) == 1
+    assert details[0]["status"] == funnel.STATUS_UNOBSERVED
+    assert details[0]["reason"] == funnel.REASON_EXECUTION_AGGREGATE_ONLY
+    assert details[0]["execution_id"] is None
+    assert details[0]["event_id"] == funnel.observation_id(
+        funnel.STAGE_BROKER_EXECUTION, str(row.id), "aggregate"
+    )
     report = await _report(session)
     assert report["broker_observations"] == {
         "acknowledged_orders": 1,
         "explicit_broker_executions": 0,
-        "execution_detail_unobserved_events": 0,
+        "execution_detail_unobserved_events": 1,
     }
     assert "fills" in report["not_yet_instrumented"]
 

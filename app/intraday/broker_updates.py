@@ -588,6 +588,23 @@ class BrokerUpdateProcessor:
                 )
                 for item in explicit
             )
+            if status == "filled" and not explicit:
+                events.append(
+                    funnel.unobserved_execution_detail(
+                        ctx,
+                        order_id=row.id,
+                        broker_order_id=row.broker_order_id,
+                        outcome="aggregate" if executions else "missing",
+                        reason=(
+                            funnel.REASON_EXECUTION_AGGREGATE_ONLY
+                            if executions
+                            else funnel.REASON_EXECUTION_UNAVAILABLE
+                        ),
+                        symbol=row.symbol,
+                        observed_at=stamped if source != funnel.OBSERVED_LOCALLY else None,
+                        observed_at_source=source,
+                    )
+                )
             return events
 
         await record_funnel_events(self.session, logger, build)

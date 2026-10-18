@@ -16,7 +16,7 @@
 | 07 | 부분 | `1315370` 및 후속 제출/동기화 경로 보완으로 broker execution ID별 부분체결·후행 commission을 멱등 보존한다. 2026-10-18 paper DB 541건 중 21건에만 명시 execution ID와 적용 가능한 USD commission이 있고, 시작 inventory 미상 종료 19건(AUD 9/USD 10)이 남아 과거 statement/초기 lot 대사가 필요하다. |
 | 08 | 부분 (coverage repair 적용·검증) | `8ab8820` 제한된 멱등 canonical 재집계·누락 감지. 2026-08-10~10-18 paper snapshot 19,899개 전체에 canonical row가 있음을 확인했다. 추가한 legacy row는 `BROKER_EQUITY_UNATTRIBUTED`로 보존하며 P0 NAV attribution은 02에 남는다. |
 | 09 | 부분 | `9286102` 결과 영속화·고정 분석 cutoff·신뢰도·환경 분리. API와 CLI 재계산이 공통 저장 helper로 전체 결과를 영속화한다. 고정 전체 입력/SQL/offline replay 및 workflow 저장은 남음. |
-| 10 | 부분 | `f556fe4`, `989af5f` 실제 pipeline/validator와 broker ack·명시적 execution별 영속 관측. submit 실패는 UNOBSERVED로 별도 기록한다. upstream screener 전체 모집단과 aggregate-only poller detail은 남음. |
+| 10 | 부분 | `f556fe4`, `989af5f` 실제 pipeline/validator와 broker ack·명시적 execution별 영속 관측. submit 실패와 aggregate-only poller fill detail 부족은 UNOBSERVED로 기록한다. upstream screener 전체 모집단은 남음. |
 | 11 | 부분 | `fabedee` watchlist 변경 시 live horizon/exit 제약 유지. 서로 다른 horizon 추가 진입 및 전체 경로/당시 버전 대조 남음. |
 | 12 | 부분 | 읽기 전용 `/performance/sleeve-supply`가 네 sleeve의 후보 부재·data 결손·분류 오류·조건 미충족을 재현 가능한 관측으로 구분. 현재 watchlist/mark와 LLM 이후 gate의 과거 완전 재현은 남음. |
 | 13 | 부분 | 앱 시작 identity를 SystemEvent/health에 기록. 2026-10-16 paper API 재기동·`/health` 실제 확인 및 intraday 복구 후 runtime 확인은 완료했지만 실제 배포/OS process 시작의 독립 증명과 과거 9/23·10/7 cohort 원인 재현은 미확정. |
@@ -315,3 +315,8 @@
 
 - submit timeout 및 `BrokerError` 경로도 broker ack stage에 `UNOBSERVED` 진단을 남긴다. 이 기록은 broker 응답을 증명하지 않으며, funnel의 acknowledged-order 수에서도 제외한다. 기존 주문 상태·재시도/복구·broker 호출 동작은 바꾸지 않았다.
 - timeout/error 회귀는 stable event ID와 미관측 상태를 확인한다. 관련 order manager·AU order path·funnel 테스트 5개 파일 73 passed, Ruff·format 및 `git diff --check` 통과. upstream screener 모집단 및 poller가 aggregate-only fill을 먼저 관측한 경우의 detail 상태는 남아 있다.
+
+## 후속 40 — 10 poller의 aggregate fill detail 한계 표시
+
+- intraday poller가 FILLED를 처음 확인했을 때도 submission 경로와 같은 stable ID로 `UNOBSERVED` execution-detail 행을 남긴다. order-level aggregate/filled aggregate는 broker execution으로 세지 않으며, polling 반복은 멱등이다.
+- 회귀에서 first poll, 반복 poll, UNOBSERVED 집계와 실행 ID 부재를 확인한다. 관련 execution·AU order path·funnel 테스트 7개 파일 92 passed, Ruff·format 및 `git diff --check` 통과. upstream screener의 원래 모집단을 trading funnel과 같은 invocation으로 연결하는 작업은 여전히 남아 있다.

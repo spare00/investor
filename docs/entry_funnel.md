@@ -93,10 +93,9 @@ submission timeout or `BrokerError` writes an `UNOBSERVED` broker-ack stage
 event with a stable order/outcome identity. It records that no broker outcome
 was observed through the submission call; it is not counted as an acknowledged
 order. The existing `broker_submit_timeout` / `broker_submit_failed` system
-events remain available for the detailed error. The intraday poller records
-acknowledgements and explicit executions only — when it is the first path to
-see an aggregate-only fill, no UNOBSERVED execution-stage row is written for
-that order, so `execution_detail_unobserved_events` depends on which path
-observed the fill. These gaps are listed as not yet instrumented rather than
-reconstructed from downstream survivors. Order policy, risk thresholds and
-approval semantics are unchanged.
+events remain available for the detailed error. Both submission and polling
+write the same stable UNOBSERVED execution-stage event when the only fill
+detail is an order aggregate (or no usable detail); it is never counted as an
+execution. Upstream screener population remains uninstrumented and is listed
+as such rather than reconstructed from downstream survivors. Order policy,
+risk thresholds and approval semantics are unchanged.
