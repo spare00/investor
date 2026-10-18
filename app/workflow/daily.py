@@ -1199,7 +1199,16 @@ class DailyWorkflowService:
                 venue=self.venue.value,
                 workflow_run=run,
             )
-            if agent_result.get("skipped"):
+            if agent_result.get("failed"):
+                result = IntradayEvalResult.NO_CHANGE
+                reason = "intraday_agent_failed"
+                meta["last_intraday_agent_failure"] = {
+                    "error": str(agent_result.get("error") or "intraday_agent_failed")[:240],
+                    "trigger": effective_trigger,
+                    "trigger_event_ids": trigger_event_ids,
+                    "at": now.isoformat(),
+                }
+            elif agent_result.get("skipped"):
                 result = IntradayEvalResult.NO_CHANGE
                 reason = str(agent_result.get("reason") or "agent_skipped")
             else:

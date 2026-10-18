@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from datetime import UTC, datetime, timedelta
 from unittest.mock import MagicMock
-from uuid import uuid4
+from uuid import UUID, uuid4
 from zoneinfo import ZoneInfo
 
 import pytest
@@ -16,7 +16,12 @@ from app.core.database import Base
 from app.core.scheduler import _scheduler_enabled, start_scheduler
 from app.execution.ops_persistence import persist_trading_controls, restore_trading_controls
 from app.execution.safety_controls import TradingControls, trading_controls
-from app.models import DailyWorkflowRun  # noqa: F401 — register ORM tables
+from app.intraday.agents import IntradayAgentService
+from app.intraday.events import IntradayEventBus
+from app.models import (
+    DailyWorkflowRun,  # noqa: F401 — register ORM tables
+    IntradayEvent,
+)
 from app.workflow.closing import ClosingPolicyEngine
 from app.workflow.daily import DailyWorkflowError, DailyWorkflowService
 from app.workflow.lease import LeaseError, LeaseService
@@ -289,6 +294,44 @@ async def test_full_flow_with_fake_analysis(
     post = await svc.run_postmarket(session_date="2026-08-03")
     assert post["current_state"] == DailyWorkflowState.COMPLETED.value
     assert post["review"]["broker_orders_submitted"] is False
+
+
+@pytest.mark.asyncio
+async def test_failed_intraday_agent_does_not_consume_reanalysis_or_risk_event(
+    session: AsyncSession, offline_local_runtime: None, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    settings = get_settings().model_copy(
+        update={"enable_intraday_monitoring": False, "enable_intraday_agent_reanalysis": True}
+    )
+    svc = DailyWorkflowService(session, settings=settings)
+    await svc.prepare(session_date="2026-08-03")
+    await svc.run_analysis(session_date="2026-08-03", fake_llm=True)
+    now = datetime(2026, 8, 3, 14, 0, tzinfo=UTC)
+    await svc.revalidate(session_date="2026-08-03", now=now)
+
+    published = await IntradayEventBus(session, settings=settings).publish(
+        event_type="POSITION_RISK_ALERT",
+        source="test",
+        symbols=["SPY"],
+        deduplication_key="test-risk-event-retry",
+        requires_risk_review=True,
+    )
+
+    async def _failed_evaluate(_service: IntradayAgentService, **_kwargs: object) -> dict:
+        return {"failed": True, "error": "empty JSON object", "broker_orders_submitted": False}
+
+    monkeypatch.setattr(IntradayAgentService, "evaluate", _failed_evaluate)
+    result = await svc.evaluate_intraday(
+        session_date="2026-08-03", trigger="interval", now=now, fake_llm=True
+    )
+
+    run = await svc._require_run("2026-08-03")
+    event = await session.get(IntradayEvent, UUID(published.event_id))
+    assert result["intraday"]["reason"] == "intraday_agent_failed"
+    assert result["intraday"]["trigger"] == "risk_change"
+    assert run.intraday_reanalysis_count == 0
+    assert event is not None and event.status == "NEW"
+    assert run.metadata_json["last_intraday_agent_failure"]["error"] == "empty JSON object"
 
 
 @pytest.mark.asyncio
