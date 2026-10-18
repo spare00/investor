@@ -230,3 +230,27 @@
 - 기존 `ReconciliationService`의 open-order 대조와 별도로, `/execution/reconciliation/monitor`는 persisted broker 보유·application position·working 보호주문·통화별 raw balance를 읽기 전용으로 대조한다. 증거 부재와 aggregate-only cash는 일치로 추정하지 않는다.
 - `POST /execution/reconciliation/monitor/record`는 보고서만 immutable `SystemEvent`로 기록한다. 동일 발견은 멱등이며, status·holding/protection/borrow 내용이 바뀌면 새 diagnostic이 남는다. 상태 전이 회귀는 fixture가 quantity만 복구하고 market value 불일치를 남긴 문제였고, 두 값을 모두 복구해 `MISMATCH`와 `RECONCILED` 두 행을 검증하도록 바로잡았다.
 - Claude Code 격리 산출물을 검토·통합했고, 전용 30개·Ruff 및 전체 unit 1,066 통과/2 skip을 독립 확인했다. 실제 운영 자료 대조, broker 측 보호주문 직접 확인, dual-listed venue 및 FX 검증은 남아 있다.
+
+## 후속 28 — 18의 실제 broker 보유·보호주문 전진 대조 (2026-10-18)
+
+- checkout `bf54491`에서 전용 `tests/unit/test_broker_reconciliation_monitor.py`를 재실행해 30개 모두 통과했다. 과거 상태 전이 회귀는 재현되지 않았다. 이번 실행은 전체 unit 회귀를 다시 수행한 것은 아니다.
+- 07:55:59Z의 실제 `GET /execution/reconciliation/monitor`는 HTTP 200, `MISMATCH`를 반환했다. broker snapshot과 application position은 JPM 564주, USD market value 191,393.4로 일치했다. 저장된 working stop은 376주여서 보호 부족 188주를 `PARTIAL`로 보고했다. 자료 조회 truncation은 없었다.
+- 07:56:50Z 별도 IBKR client의 `readonly=True` 연결로 positions와 `reqAllOpenOrdersAsync`를 직접 조회했다. JPM 564주 및 SELL STP 376주(remaining 376, `PreSubmitted`)가 확인되어 저장 자료의 보호 부족을 독립 대조했다. 주문 ID는 연결 client별로 달라질 수 있어 여기서는 동일 ID로의 연결을 주장하지 않는다.
+- 같은 연결에서 accountValues와 accountSummary 모두 `TotalCashValue/AUD=714897.58`만 제공했고 `CashBalance` 통화별 행은 없었다. 따라서 AUD aggregate-only와 USD evidence-missing은 이번 실제 broker 조회와 부합하며, `foreign_borrows=0`을 USD 차입 없음으로 해석할 수 없다.
+- 이번 `MISMATCH`는 실행 실패가 아니라 실제 보호 수량 부족을 탐지한 결과다. 주문 제출·취소·수량 수정, DB 보정, 앱 재기동이나 배포는 하지 않았다. 18은 부분 완료를 유지한다. 다음 범위는 부족 보호주문의 발생 경로 분석, 통화별 원본 잔고 공급 경로 확보, dual-listed venue·FX 검증이다.
+
+## 후속 29 — 보유 수량 변경 후 보호 상태 재확인 (2026-10-18)
+
+- 실제 `/positions/monitored`에서도 같은 JPM lifecycle이 564주/stop 331.3669로 확인됐다. 코드에서는 broker sync가 quantity만 갱신하고 `protection_submitted`를 유지하며, 제출 경로도 true 플래그 또는 같은 가격의 working stop만으로 수량 비교 없이 보호됐다고 처리하는 결함을 확인했다. 이는 앞서 확인한 564주 보유/376주 stop 부족을 놓칠 수 있는 경로다. 과거 주문·체결의 전체 발생 순서를 입증한 것은 아니다. 로컬 설정을 이용한 직접 DB 읽기는 `role "investor" does not exist`로 실패해 그 연결로 과거 자료를 확인하지 못했다.
+- broker sync에서 보유 수량이 바뀌면 보호 플래그를 해제한다. 자동 보호주문이 허용된 monitor 경로는 기존 true 플래그도 재확인하며, 해당 lifecycle의 working stop 총수량과 가격을 대조한다. 기존 정상 stop은 재제출하지 않는다.
+- 수량 또는 가격이 달라 교체할 때 기존 stop의 취소가 확인돼야 대체 주문을 제출한다. 취소 대기·이미 체결·취소 예외이면 중단하며 보호 플래그를 false로 유지한다. 같은 가격에서 수량이 바뀌는 경우를 구별하도록 idempotency key에 수량을 포함했다. 신규 주문 차단 상태에서는 취소·대체를 하지 않는다.
+- 추가/축소/방향 변경 시 플래그 해제, 동일 수량 유지, 기존 true 플래그의 monitor 재확인, 수량 교체 및 취소 확인 전 중복 제출 차단, pause 상태를 회귀 테스트로 추가했다. 보호주문·lifecycle·intraday·대사·order-manager·execution 관련 104 passed/1 skipped, 변경 Python 파일 Ruff 및 format 검사, `git diff --check` 통과.
+- 소스 수정과 오프라인 검증까지 수행했다. 앱 재기동·배포·운영 주문 변경은 하지 않았으므로 실제 JPM 188주 부족이 해소됐다고 주장하지 않는다. 18의 통화별 잔고 공급 및 dual-listed/FX 검증은 여전히 남아 있다.
+
+## 후속 30 — stop 취소 중 체결과 대체 주문의 과매도 방지 (2026-10-18)
+
+- 취소 결과가 `canceled`여도 취소 직전에 부분체결됐을 수 있으며, 취소 호출 전 lifecycle 수량으로 대체 주문을 내면 과매도할 수 있는 경로를 보완했다. `OrderManager.cancel_order`는 취소 응답의 원본/filled quantity와 명시 execution을 기존 멱등 체결 저장 경로로 보존한다. 체결 없는 취소를 execution으로 만들지 않는다.
+- 취소 응답에 체결 수량·fill 목록이 있거나 상태가 `filled`면 lifecycle을 `reconciliation_required=true`, `protection_submitted=false`로 저장하고 대체 주문을 내지 않는다. broker portfolio cache가 이전 수량을 보여도 관측된 체결을 무시하지 않으며, 반복 호출도 차단한다. 실제 잔여 보유·체결을 대사한 뒤 reconciliation flag를 명시적으로 해제해야 재개된다. 단순 position sync만으로 이 flag를 자동 해제하지 않는다.
+- 그 외 신규/대체 stop 제출 직전에도 broker 보유를 다시 조회하고 contract ID 또는 venue로 식별해 lifecycle 수량과 대조한다. 수량·방향 변화, flat, 비유한 수량, 누락·중복·다른 계약·조회 오류는 제출하지 않는다. 취소 대기 주문이 다음 호출에서 사라진 뒤에도 같은 검사를 수행한다.
+- 취소 후 보유가 564→464주/flat/short로 바뀌는 경우, stale lifecycle 재시도, 정상 sync 후 464주 제출, stale broker cache와 fill-bearing cancel의 충돌, 불명확한 계약/보유 증거 및 취소 응답 execution의 반복 저장을 검증했다. 관련 118 passed/1 skipped, 변경 Python 파일 Ruff·format 및 `git diff --check` 통과. 전체 unit 회귀는 이번에 재실행하지 않았다.
+- 이는 오프라인 회귀와 소스 보완 결과이며 배포·운영 주문 변경은 하지 않았다. 서로 독립적인 주문·다른 client가 새 포지션 조회 이후 거래하는 상황까지 원자적으로 차단하는 보장은 아니다. 실제 paper 적용·JPM 보호 부족 해소 확인 및 18의 통화/FX 검증은 남아 있다.

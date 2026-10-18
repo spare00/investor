@@ -118,6 +118,9 @@ class _CannedBroker:
     async def get_order(self, broker_order_id: str) -> OrderResult:
         return self.result
 
+    async def cancel_order(self, broker_order_id: str) -> OrderResult:
+        return self.result
+
 
 def _validation(*, key: str, qty: float = 75.0) -> ExecutionValidationResult:
     return ExecutionValidationResult(
@@ -148,6 +151,36 @@ async def _executions(session: AsyncSession, order: Order) -> list[Execution]:
         )
     ).scalars()
     return list(rows)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("status", [OrderStatus.CANCELED, OrderStatus.PARTIAL, OrderStatus.FILLED])
+async def test_cancel_response_preserves_fills_once(
+    session: AsyncSession, status: OrderStatus
+) -> None:
+    row = _accepted_order()
+    row.side = "sell"
+    session.add(row)
+    await session.flush()
+    broker = _CannedBroker(_result(status=status))
+    manager = OrderManager(session, broker=broker, settings=_exec_settings())
+    await manager.cancel_order(row.id)
+    stored = await _executions(session, row)
+    assert [(r.broker_execution_id, r.qty) for r in stored] == [("X1", 40.0), ("X2", 35.0)]
+    assert [as_utc(r.executed_at) for r in stored] == [T0, T0 + timedelta(minutes=2)]
+    await manager.cancel_order(row.id)
+    assert len(await _executions(session, row)) == 2
+
+
+@pytest.mark.asyncio
+async def test_cancel_without_fills_does_not_invent_an_execution(session: AsyncSession) -> None:
+    row = _accepted_order()
+    session.add(row)
+    await session.flush()
+    broker = _CannedBroker(_result(status=OrderStatus.CANCELED, filled_qty=0, raw={}))
+    await OrderManager(session, broker=broker, settings=_exec_settings()).cancel_order(row.id)
+    assert await _executions(session, row) == []
+    assert "execution_details_missing" not in row.raw_payload
 
 
 def _accepted_order(broker_order_id: str = "b-77") -> Order:
@@ -314,4 +347,3 @@ async def test_sync_does_not_duplicate_fills_already_stored_by_the_poller(
     stored = await _executions(session, row)
     assert [r.broker_execution_id for r in stored] == ["X1", "X2"]
     assert sum(r.qty for r in stored) == pytest.approx(75.0)
-

@@ -10,6 +10,7 @@ ever filled.
 from __future__ import annotations
 
 from datetime import UTC, datetime
+from unittest.mock import AsyncMock
 from uuid import uuid4
 
 import pytest
@@ -183,3 +184,210 @@ async def test_a_stop_left_behind_by_the_trail_is_not_treated_as_current(
 
     # Not silently accepted as protection at the outgrown level.
     assert lc.protection_submitted is False
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("quantity", [564.0, 188.0, -188.0])
+async def test_broker_size_change_invalidates_protection(
+    session: AsyncSession, quantity: float
+) -> None:
+    lc = _lifecycle(quantity=376.0, protection_submitted=True)
+    session.add(lc)
+    await session.flush()
+    monitor = PositionMonitor(session, settings=_settings())
+    synced = await monitor.ensure_lifecycle_from_broker(
+        symbol=lc.symbol, quantity=quantity, avg_entry=338.56, venue="US"
+    )
+    assert synced.id == lc.id
+    assert synced.protection_submitted is False
+
+
+@pytest.mark.asyncio
+async def test_unchanged_broker_size_preserves_protection(session: AsyncSession) -> None:
+    lc = _lifecycle(protection_submitted=True)
+    session.add(lc)
+    await session.flush()
+    synced = await PositionMonitor(session, settings=_settings()).ensure_lifecycle_from_broker(
+        symbol=lc.symbol, quantity=100.0, avg_entry=338.56, venue="US"
+    )
+    assert synced.protection_submitted is True
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("cancel_status", ["canceled", "cancel_pending", "filled"])
+@pytest.mark.parametrize("quantity", [564.0, 188.0])
+async def test_same_price_stop_is_resized_only_after_confirmed_cancellation(
+    session: AsyncSession, monkeypatch: pytest.MonkeyPatch, cancel_status: str, quantity: float
+) -> None:
+    from app.execution.order_manager import OrderManager
+
+    lc = _lifecycle(quantity=quantity, protection_submitted=True)
+    old = _order(qty=376.0, idempotency_key=f"protect-stop:{lc.id}:333.0000")
+    session.add_all([lc, old])
+    await session.flush()
+    submitted = []
+
+    async def cancel(_self, order_id):
+        assert order_id == old.id
+        old.status = cancel_status
+        return old
+
+    async def submit(_self, validation):
+        submitted.extend(validation.intents)
+        return [_order(qty=quantity, status="accepted")]
+
+    monkeypatch.setattr(OrderManager, "cancel_order", cancel)
+    monkeypatch.setattr(OrderManager, "submit_validated_intents", submit)
+    monkeypatch.setattr(
+        "app.brokers.mock.MockBroker.get_positions",
+        AsyncMock(return_value=[{"symbol": lc.symbol, "qty": quantity, "venue": "US"}]),
+    )
+    svc = IntradayService(session, settings=_settings())
+    count = await svc._submit_protection_stop(lc)
+    if cancel_status == "canceled":
+        assert count == 1
+        assert lc.protection_submitted is True
+        assert len(submitted) == 1
+        assert submitted[0].quantity == quantity
+        assert submitted[0].idempotency_key != old.idempotency_key
+    else:
+        assert count == 0
+        assert lc.protection_submitted is False
+        assert submitted == []
+
+
+@pytest.mark.asyncio
+async def test_partial_stop_is_not_claimed_as_protected_when_paused(
+    session: AsyncSession,
+) -> None:
+    from app.execution.safety_controls import TradingControls
+
+    lc = _lifecycle(quantity=564.0, protection_submitted=True)
+    session.add_all([lc, _order(qty=376.0, idempotency_key=f"protect-stop:{lc.id}:333.0000")])
+    await session.flush()
+    controls = TradingControls()
+    controls.pause("test")
+    svc = IntradayService(session, settings=_settings(), controls=controls)
+    assert await svc._submit_protection_stop(lc) == 0
+    assert lc.protection_submitted is False
+
+
+@pytest.mark.asyncio
+async def test_monitor_rechecks_preexisting_protection_flag(
+    session: AsyncSession, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    lc = _lifecycle(protection_submitted=True, opened_at=datetime.now(UTC))
+    session.add(lc)
+    await session.flush()
+    svc = IntradayService(session, settings=_settings(enable_intraday_monitoring=True))
+    monkeypatch.setattr(svc, "_should_auto_submit_hard_stops", lambda _caps: True)
+    submit = AsyncMock(return_value=0)
+    monkeypatch.setattr(svc, "_submit_protection_stop", submit)
+    await svc.monitor_all(prices={lc.symbol: 340.0})
+    submit.assert_awaited_once_with(lc)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("broker_qty", [464.0, 0.0, -10.0, float("nan")])
+async def test_cancel_time_fill_blocks_stale_replacement_and_retry(
+    session: AsyncSession, monkeypatch: pytest.MonkeyPatch, broker_qty: float
+) -> None:
+    from app.execution.order_manager import OrderManager
+
+    lc = _lifecycle(quantity=564.0, protection_submitted=True)
+    old = _order(qty=376.0, idempotency_key=f"protect-stop:{lc.id}:333.0000")
+    session.add_all([lc, old])
+    await session.flush()
+    calls = []
+
+    async def cancel(_self, _order_id):
+        calls.append("cancel")
+        old.status = "canceled"
+        return old
+
+    async def positions(_self):
+        calls.append("positions")
+        return [{"symbol": lc.symbol, "qty": broker_qty, "venue": "US"}]
+
+    submit = AsyncMock(return_value=[])
+    monkeypatch.setattr(OrderManager, "cancel_order", cancel)
+    monkeypatch.setattr(OrderManager, "submit_validated_intents", submit)
+    monkeypatch.setattr("app.brokers.mock.MockBroker.get_positions", positions)
+    svc = IntradayService(session, settings=_settings())
+    assert await svc._submit_protection_stop(lc) == 0
+    assert calls == ["cancel", "positions"]
+    assert lc.protection_submitted is False
+    # A terminal old order disappears from the working set. That must not
+    # permit a retry using the same stale lifecycle quantity.
+    assert await svc._submit_protection_stop(lc) == 0
+    submit.assert_not_awaited()
+    if broker_qty == 464.0:
+        await svc.monitor.ensure_lifecycle_from_broker(
+            symbol=lc.symbol, quantity=464.0, avg_entry=338.56, venue="US"
+        )
+        await svc._submit_protection_stop(lc)
+        submit.assert_awaited_once()
+        assert submit.await_args.args[0].intents[0].quantity == 464.0
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("evidence", ["missing", "duplicate", "wrong_contract", "error"])
+async def test_replacement_requires_unambiguous_broker_position(
+    session: AsyncSession, monkeypatch: pytest.MonkeyPatch, evidence: str
+) -> None:
+    from app.execution.order_manager import OrderManager
+
+    lc = _lifecycle(con_id=123, quantity=564.0)
+    session.add(lc)
+    await session.flush()
+    row = {"symbol": lc.symbol, "qty": 564.0, "con_id": 123, "venue": "US"}
+    rows = {
+        "missing": [],
+        "duplicate": [row, row],
+        "wrong_contract": [{**row, "con_id": 456}],
+        "error": [],
+    }[evidence]
+    getter = AsyncMock(return_value=rows)
+    if evidence == "error":
+        getter.side_effect = RuntimeError("broker timeout")
+    monkeypatch.setattr("app.brokers.mock.MockBroker.get_positions", getter)
+    submit = AsyncMock(return_value=[])
+    monkeypatch.setattr(OrderManager, "submit_validated_intents", submit)
+    assert await IntradayService(session, settings=_settings())._submit_protection_stop(lc) == 0
+    submit.assert_not_awaited()
+    assert lc.protection_submitted is False
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("cancel_evidence", [{"filled_qty": 100.0}, {"fills": [{"qty": 100.0}]}])
+async def test_fill_bearing_cancel_requires_reconciliation_despite_stale_broker_cache(
+    session: AsyncSession, monkeypatch: pytest.MonkeyPatch, cancel_evidence: dict
+) -> None:
+    from app.execution.order_manager import OrderManager
+
+    lc = _lifecycle(quantity=564.0, protection_submitted=True)
+    old = _order(qty=376.0, idempotency_key=f"protect-stop:{lc.id}:333.0000")
+    session.add_all([lc, old])
+    await session.flush()
+
+    async def cancel(_self, _order_id):
+        old.status = "canceled"
+        old.raw_payload = {"broker_cancel": cancel_evidence}
+        return old
+
+    monkeypatch.setattr(OrderManager, "cancel_order", cancel)
+    submit = AsyncMock(return_value=[])
+    monkeypatch.setattr(OrderManager, "submit_validated_intents", submit)
+    # IBKR portfolio updates may lag the execution response. Even an
+    # apparently agreeing position must not override the observed fill.
+    monkeypatch.setattr(
+        "app.brokers.mock.MockBroker.get_positions",
+        AsyncMock(return_value=[{"symbol": lc.symbol, "qty": 564.0, "venue": "US"}]),
+    )
+    svc = IntradayService(session, settings=_settings())
+    assert await svc._submit_protection_stop(lc) == 0
+    await session.refresh(lc)
+    assert lc.reconciliation_required is True
+    assert lc.protection_submitted is False
+    assert await svc._submit_protection_stop(lc) == 0
+    submit.assert_not_awaited()

@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from collections.abc import Sequence
 from datetime import UTC, datetime
+from math import isfinite
 from typing import Any
 from uuid import UUID, uuid4
 
@@ -196,9 +197,9 @@ class IntradayService:
                         )
                     except Exception:  # noqa: BLE001
                         pass
-            elif "protection_order_missing" in (
-                result.reasons or []
-            ) and self._should_auto_submit_hard_stops(caps):
+            elif self._should_auto_submit_hard_stops(caps):
+                # Recheck persisted stops even when the cached flag is true:
+                # older size changes may already have left that flag stale.
                 submitted = await self._submit_protection_stop(lc)
                 entry["protection_orders_submitted"] = submitted
                 if submitted:
@@ -277,16 +278,17 @@ class IntradayService:
         from app.execution.validation import ExecutionValidationResult, ValidatedOrderIntent
         from app.models import Order
 
-        if bool(lc.protection_submitted):
+        if lc.reconciliation_required:
+            lc.protection_submitted = False
+            await self.session.flush()
             return 0
         qty = abs(float(lc.quantity or 0))
         stop = lc.stop_price
         if qty <= 0 or stop is None:
             return 0
         side = "sell" if float(lc.quantity or 0) >= 0 else "buy"
-        # Price-suffixed so a trailed stop can replace its predecessor without
-        # the broker rejecting the resubmit as a duplicate key.
-        key = f"protect-stop:{lc.id}:{float(stop):.4f}"
+        # Size changes at the same stop price also need a distinct intent.
+        key = f"protect-stop:{lc.id}:{float(stop):.4f}:{qty:.8f}"
         # Any working same-side order used to count as protection. A resting
         # take-profit limit, a pending flatten, or another lifecycle's order on
         # the same dual-listed ticker all satisfied that, so the row was marked
@@ -309,7 +311,9 @@ class IntradayService:
             .scalars()
             .all()
         )
-        stale = [o for o in working if abs(float(o.stop_price or 0.0) - float(stop)) > 1e-6]
+        wrong_size = abs(sum(abs(float(o.qty or 0)) for o in working) - qty) > 1e-6
+        wrong_price = any(abs(float(o.stop_price or 0.0) - float(stop)) > 1e-6 for o in working)
+        stale = working if wrong_size or wrong_price else []
         if working and not stale:
             # Recording that a stop is already resting is bookkeeping, not a new
             # order, so it happens before the kill-switch check — a halt must not
@@ -317,6 +321,8 @@ class IntradayService:
             lc.protection_submitted = True
             await self.session.flush()
             return 0
+        lc.protection_submitted = False
+        await self.session.flush()
         if not self.controls.is_new_order_allowed():
             return 0
         manager = OrderManager(self.session, settings=self.settings)
@@ -325,7 +331,22 @@ class IntradayService:
             # protection_submitted, but the resting order stayed at the original
             # price — the position was protected at a level it had outgrown.
             try:
-                await manager.cancel_order(order.id)
+                canceled = await manager.cancel_order(order.id)
+                cancel_evidence = (canceled.raw_payload or {}).get("broker_cancel") or {}
+                if (
+                    str(canceled.status or "").lower() == "filled"
+                    or float(cancel_evidence.get("filled_qty") or 0) > 0
+                    or cancel_evidence.get("fills")
+                ):
+                    # A fill-bearing cancel requires reconciliation even if
+                    # the broker position cache still shows the old size.
+                    lc.reconciliation_required = True
+                    await self.session.flush()
+                    return 0
+                if str(canceled.status or "").lower() not in {"canceled", "cancelled"}:
+                    # Pending cancellation or a fill is not permission to
+                    # submit another full-size exit against the same book.
+                    return 0
             except Exception as exc:  # noqa: BLE001
                 logger.warning(
                     "protection_stop_replace_failed",
@@ -334,6 +355,45 @@ class IntradayService:
                     error=str(exc)[:240],
                 )
                 return 0
+        # Cancellation may succeed after a partial fill. The lifecycle size
+        # was read before that RPC, so it is no longer a safe replacement size.
+        # Check the broker again, including retries after a pending cancel has
+        # disappeared from the working set. Let normal position sync reconcile
+        # a changed book rather than selling the old quantity.
+        try:
+            broker_positions = await manager.broker.get_positions()
+            matching = []
+            for position in broker_positions:
+                if str(position.get("symbol") or "").upper() != lc.symbol.upper():
+                    continue
+                if lc.con_id:
+                    if int(position.get("con_id") or 0) != int(lc.con_id):
+                        continue
+                elif (
+                    venue_for_symbol(
+                        lc.symbol,
+                        self.settings,
+                        exchange=position.get("exchange"),
+                        currency=position.get("currency"),
+                        venue=position.get("venue"),
+                    ).value
+                    != str(lc.venue or "US").upper()
+                ):
+                    continue
+                matching.append(position)
+            if len(matching) != 1:
+                return 0
+            position = matching[0]
+            broker_qty = float(
+                position.get("qty") if position.get("qty") is not None else position["quantity"]
+            )
+            if not isfinite(broker_qty) or abs(broker_qty - float(lc.quantity)) > 1e-6:
+                return 0
+        except Exception as exc:  # noqa: BLE001
+            logger.warning(
+                "protection_stop_position_check_failed", symbol=lc.symbol, error=str(exc)[:240]
+            )
+            return 0
         validation = ExecutionValidationResult(
             approved=True,
             intents=[

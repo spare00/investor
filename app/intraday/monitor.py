@@ -410,6 +410,10 @@ class PositionMonitor:
             ).scalar_one_or_none()
         px = float(usable_mark(current_price, avg_entry) or 0.0)
         if existing:
+            if abs(float(existing.quantity or 0) - quantity) > 1e-6:
+                # A stop for the previous size does not establish protection
+                # after an add, reduction or direction change.
+                existing.protection_submitted = False
             existing.quantity = quantity
             existing.average_entry_price = avg_entry
             existing.venue = resolved_venue

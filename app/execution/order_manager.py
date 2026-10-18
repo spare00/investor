@@ -560,6 +560,15 @@ class OrderManager:
             try:
                 br = await self.broker.cancel_order(row.broker_order_id)
                 row.status = br.status.value
+                row.raw_payload = {
+                    **(row.raw_payload or {}),
+                    "broker_cancel": {**(br.raw or {}), "filled_qty": br.filled_qty},
+                }
+                # A confirmed cancel can still carry executions that landed
+                # before cancellation. Preserve them through the shared,
+                # idempotent fill path instead of dropping terminal fills.
+                if br.filled_qty > 0 or (br.raw or {}).get("fills"):
+                    await self._record_broker_fills(row, br, event_ts=datetime.now(UTC))
             except BrokerError as exc:
                 await self.events.record(
                     level="error",
