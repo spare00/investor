@@ -275,4 +275,5 @@
 
 - 별도 IBKR paper `readonly=True` 조회에서 통화별 원본은 `accountValues`의 `$LEDGER-CashBalance` 및 `$LEDGER-ExchangeRate`로 제공됐다. 확인값은 AUD 322,646.19, USD 272,472.63, 환산 기준 `BASE` 714,898.8884, USD 환율 1.4396041이다. 일반 `accountSummary`는 `TotalCashValue/AUD` 714,898.89만 반환했다. 앞선 `EVIDENCE_MISSING`은 broker 데이터 부재가 아니라 adapter가 account-summary 결과만 저장한 수집 누락이었다.
 - IBKR adapter가 account-update ledger 행에서 실제 통화 `CashBalance`와 `ExchangeRate`를 정규화해 기존 payload·currency snapshot 경로에 연결한다. `BASE` 합계는 실제 통화 행에서 제외하고 원본 API tag는 provenance로 보존한다. 현재 관측된 AUD·USD 잔고는 양수여서 이번 스냅샷에는 외화 차입이 보이지 않는다.
-- 전용 broker·reconciliation·snapshot·NAV·cash-sleeve·accounting 경로 79 passed/1 skipped, Ruff 및 format 검사를 통과했다. 코드가 운영 앱에 반영되고 새 account snapshot이 저장되기 전까지 기존 monitor 결과는 갱신되지 않았으므로, paper 앱 재기동 뒤 수집·대사를 확인한다.
+- 전용 broker·reconciliation·snapshot·NAV·cash-sleeve·accounting 경로 79 passed/1 skipped, Ruff 및 format 검사를 통과했다. `54c31f9`를 paper 앱에 반영한 뒤 health에서 `trading_mode=paper`, `live_trading_allowed=false`, checkout SHA 일치를 확인했다.
+- 재기동 후 최신 broker snapshot `515c7374-4eed-4237-bec5-91df23c08442`(08:34:41Z)를 monitor가 사용했다. `/execution/reconciliation/monitor`는 `RECONCILED`, JPM 564주와 보호 stop 564주 `COVERED`, AUD 322,646.19 및 USD 272,472.63 `NO_BORROW`, 외화 차입 0건·누락 증거 0건을 반환했다. 읽은 balance rows는 truncation 없이 259건이었다. 주문 제출·취소나 DB 수동 보정은 하지 않았다.
