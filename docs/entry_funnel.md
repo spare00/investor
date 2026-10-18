@@ -11,9 +11,12 @@ The bounded upstream liquidity screener records the candidate population and
 per-symbol pass, rejection, or UNOBSERVED outcome when universe reconstitution,
 refresh, or active-watchlist hygiene runs it. Missing quote data and a disabled
 screener remain UNOBSERVED even when the existing fail-soft selection keeps a
-symbol. Read-only snapshot/report calls do not create funnel events. Each
-screener invocation has its own run reference; it is not yet linked to the
-later entry-pipeline invocation, and the report exposes that linkage gap.
+symbol. Read-only snapshot/report calls do not create funnel events. When
+refresh runs inside `WorkflowService.run`, screener and pipeline events share
+the workflow and funnel invocation ids; each screener call keeps its own run
+reference. Scheduler/manual refreshes have no analysis workflow or pipeline
+invocation to share. The report distinguishes workflow-level linkage from
+invocation-level linkage.
 
 The pipeline observes its supplied collection, entry allowlist, horizon context,
 index/symbol bar inputs, quant views, pre-CIO risk verdict and CIO entry plans.
@@ -87,8 +90,12 @@ partial and cannot be used as a complete funnel denominator.
 `upstream_screener` reports the measured candidate count and per-symbol
 outcomes. Symbol-filtered reports omit the population denominator, while a
 truncated report labels the upstream summary `TRUNCATED` and also omits that
-denominator. Its separately generated invocation is not treated as linked to
-any entry pipeline run.
+denominator. `linked_by_workflow_id` and `linked_by_invocation_id` report the
+two correlation levels. Each distinct screener run is counted by its run
+reference even when it shares a funnel invocation id with the pipeline.
+Linkage results are bounded by the returned event set. Filtered or truncated
+reports return null for an unproven linkage and describe the visibility limit
+in `linkage_gaps`.
 
 `broker_observations` reports `acknowledged_orders` (distinct order ids with a
 broker response at `broker_ack`, including rejection and excluding UNOBSERVED
@@ -102,9 +109,10 @@ in `not_yet_instrumented`; neither is inferred from the orders that exist.
 
 ## Known gaps
 
-The upstream screener population is now measured separately from the later
-entry pipeline; linking those invocations remains open. A submission timeout
-or `BrokerError` writes an `UNOBSERVED` broker-ack stage
+The upstream screener and later entry pipeline share workflow and funnel
+invocation ids when refresh is part of `WorkflowService.run`; scheduler/manual
+refresh has no parent analysis workflow to share. A submission timeout or
+`BrokerError` writes an `UNOBSERVED` broker-ack stage
 event with a stable order/outcome identity. It records that no broker outcome
 was observed through the submission call; it is not counted as an acknowledged
 order. The existing `broker_submit_timeout` / `broker_submit_failed` system

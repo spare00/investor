@@ -257,6 +257,7 @@ class AgentPipeline:
         venue: str | None = None,
         recent_lessons: list[dict] | None = None,
         outcome_pnls: dict[str, list[float]] | None = None,
+        funnel_invocation_id: str | None = None,
         event_sink=None,
     ) -> AnalysisBundle:
         wf = workflow_id or collection.workflow_id or uuid4()
@@ -279,6 +280,7 @@ class AgentPipeline:
         funnel_ctx = funnel.funnel_context(
             workflow_id=wf,
             run_ref=as_of.isoformat(),
+            invocation_id=funnel_invocation_id,
             observed_at=as_of,
             settings=self.settings,
             venue=active_book.venue,

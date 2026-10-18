@@ -62,8 +62,8 @@ STAGE_VALIDATOR_RESULT = "validator_result"
 STAGE_BROKER_ACK = "broker_ack"
 STAGE_BROKER_EXECUTION = "broker_execution"
 
-#: Chronological stage order; upstream screening has its own invocation and
-#: is not joined to the later pipeline invocation yet.
+#: Chronological stage order; upstream screening may share the analysis
+#: funnel invocation id while keeping its own run reference.
 STAGE_ORDER: tuple[str, ...] = (
     STAGE_UPSTREAM_SCREENER,
     STAGE_COLLECTION,
@@ -192,6 +192,7 @@ def funnel_context(
     *,
     workflow_id: Any = None,
     run_ref: Any = None,
+    invocation_id: Any = None,
     observed_at: datetime | None = None,
     settings: Any = None,
     version: VersionStamp | None = None,
@@ -203,6 +204,7 @@ def funnel_context(
         run_ref=_text(run_ref),
         observed_at=_utc(observed_at),
         version=version or version_stamp(settings),
+        invocation_id=_text(invocation_id) or str(uuid4()),
         venue=venue,
         session_date=session_date,
     )

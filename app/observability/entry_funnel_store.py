@@ -117,6 +117,9 @@ async def funnel_report(
         for event in upstream_screener_events
         if event.get("status") == "INPUT" and event.get("count") is not None
     ]
+    upstream_runs = {
+        str(event.get("run_ref")) for event in upstream_screener_events if event.get("run_ref")
+    }
     upstream_invocations = {
         str(event.get("invocation_id"))
         for event in upstream_screener_events
@@ -127,7 +130,30 @@ async def funnel_report(
         for row in rows
         if row.context.get("stage") != "upstream_screener" and row.context.get("invocation_id")
     }
-    upstream_linked = bool(upstream_invocations & downstream_invocations)
+    upstream_workflows = {
+        str(event.get("workflow_id"))
+        for event in upstream_screener_events
+        if event.get("workflow_id")
+    }
+    downstream_workflows = {
+        str(row.context.get("workflow_id"))
+        for row in rows
+        if row.context.get("stage") != "upstream_screener" and row.context.get("workflow_id")
+    }
+    linked_by_invocation = bool(upstream_invocations & downstream_invocations)
+    linked_by_workflow = bool(upstream_workflows & downstream_workflows)
+    upstream_linked = linked_by_invocation or linked_by_workflow
+    linkage_gaps = []
+    linkage_complete = not symbol and not truncated
+    if symbol:
+        linkage_gaps.append("symbol_filter_may_hide_linked_events")
+    elif truncated:
+        linkage_gaps.append("bounded_report_may_hide_linked_events")
+    else:
+        if not linked_by_workflow:
+            linkage_gaps.append("upstream_screener_to_entry_pipeline_workflow")
+        if not linked_by_invocation:
+            linkage_gaps.append("upstream_screener_to_entry_pipeline_invocation")
     for row in rows:
         event = row.context
         key = (
@@ -193,7 +219,7 @@ async def funnel_report(
                 if upstream_inputs
                 else "UNOBSERVED"
             ),
-            "invocation_count": len(upstream_invocations),
+            "invocation_count": len(upstream_runs),
             "population_count": None
             if symbol or truncated
             else sum(int(event["count"]) for event in upstream_inputs),
@@ -208,11 +234,23 @@ async def funnel_report(
                 for event in upstream_screener_events
                 if event.get("status") == STATUS_UNOBSERVED and event.get("symbol")
             ),
-            "linked_to_entry_pipeline": upstream_linked,
+            "linked_to_entry_pipeline": True
+            if upstream_linked
+            else False
+            if linkage_complete
+            else None,
+            "linked_by_workflow_id": True
+            if linked_by_workflow
+            else False
+            if linkage_complete
+            else None,
+            "linked_by_invocation_id": True
+            if linked_by_invocation
+            else False
+            if linkage_complete
+            else None,
         },
-        "linkage_gaps": (
-            [] if upstream_linked else ["upstream_screener_to_entry_pipeline_invocation"]
-        ),
+        "linkage_gaps": linkage_gaps,
         # Derived from the same bounded row set as `groups`; under truncation
         # these are partial counts, not a complete execution census.
         "broker_observations": {

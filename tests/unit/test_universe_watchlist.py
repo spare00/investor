@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from uuid import uuid4
+
 import pytest
 import pytest_asyncio
 from sqlalchemy import select
@@ -550,7 +552,14 @@ async def test_fallback_refresh_reconstitutes_instead_of_keeping_seed(
         universe_focus_limit=5,
     )
     svc = UniverseService(session, settings=settings, agent=_FallbackAgent())  # type: ignore[arg-type]
-    result = await svc.refresh(holdings=["SPY"], force=True)
+    workflow_id = uuid4()
+    funnel_invocation_id = str(uuid4())
+    result = await svc.refresh(
+        holdings=["SPY"],
+        force=True,
+        workflow_id=workflow_id,
+        funnel_invocation_id=funnel_invocation_id,
+    )
     assert result["skipped"] is False
     assert result["fallback"] is True
     assert "JPM" in {r.symbol for r in await svc.list_active()}
@@ -571,3 +580,5 @@ async def test_fallback_refresh_reconstitutes_instead_of_keeping_seed(
     assert next(event for event in events if event["status"] == "INPUT")["count"] == 1
     assert next(event for event in events if event["status"] == "UNOBSERVED")["symbol"] == "JPM"
     assert all(event["run_ref"].startswith("universe_refresh:") for event in events)
+    assert all(event["workflow_id"] == str(workflow_id) for event in events)
+    assert all(event["invocation_id"] == funnel_invocation_id for event in events)

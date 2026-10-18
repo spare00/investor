@@ -168,6 +168,8 @@ class UniverseService:
         *,
         holdings: list[str] | None = None,
         screened: set[str] | list[str] | None = None,
+        workflow_id: Any = None,
+        funnel_invocation_id: str | None = None,
     ) -> dict[str, Any]:
         """Python-owned weekly book: promote membership onto the watch without LLM.
 
@@ -187,7 +189,10 @@ class UniverseService:
         membership = membership_symbols(self.settings)
         if screened is None:
             passed, _ = await self._screened_candidate_pool(
-                record_funnel=True, funnel_purpose="watchlist_reconstitution"
+                record_funnel=True,
+                funnel_purpose="watchlist_reconstitution",
+                funnel_workflow_id=workflow_id,
+                funnel_invocation_id=funnel_invocation_id,
             )
             screened_set = {s.upper() for s in passed}
         else:
@@ -759,21 +764,39 @@ class UniverseService:
         market_regime: str | None = None,
         record_funnel: bool = False,
         funnel_purpose: str = "universe_candidate_pool",
+        funnel_workflow_id: Any = None,
+        funnel_invocation_id: str | None = None,
     ) -> tuple[list[str], dict[str, Any]]:
         ranked = self._candidate_pool(themes=themes, market_regime=market_regime)
         from app.universe.screener import screen_candidates
 
-        funnel_ctx = self._screener_funnel_context(funnel_purpose) if record_funnel else None
+        funnel_ctx = (
+            self._screener_funnel_context(
+                funnel_purpose,
+                workflow_id=funnel_workflow_id,
+                invocation_id=funnel_invocation_id,
+            )
+            if record_funnel
+            else None
+        )
         result = await screen_candidates(self.session, self.settings, ranked, funnel_ctx=funnel_ctx)
         return result.passed, result.to_dict()
 
-    def _screener_funnel_context(self, purpose: str) -> Any:
+    def _screener_funnel_context(
+        self,
+        purpose: str,
+        *,
+        workflow_id: Any = None,
+        invocation_id: str | None = None,
+    ) -> Any:
         """Give a standalone universe-screen run its own honest invocation identity."""
         from app.observability.entry_funnel import funnel_context
 
         observed_at = utc_now()
         return funnel_context(
+            workflow_id=workflow_id,
             run_ref=f"{purpose}:{uuid4()}",
+            invocation_id=invocation_id,
             observed_at=observed_at,
             settings=self.settings,
         )
@@ -843,6 +866,8 @@ class UniverseService:
         themes: list[str] | None = None,
         session_date: str | None = None,
         force: bool = False,
+        workflow_id: Any = None,
+        funnel_invocation_id: str | None = None,
     ) -> dict[str, Any]:
         """Run Universe Manager and persist watchlist + focus.
 
@@ -852,7 +877,11 @@ class UniverseService:
         """
         await self.ensure_seeded()
         if not self.settings.universe_manager_enabled:
-            recon = await self.reconstitute_watchlist(holdings=holdings or [])
+            recon = await self.reconstitute_watchlist(
+                holdings=holdings or [],
+                workflow_id=workflow_id,
+                funnel_invocation_id=funnel_invocation_id,
+            )
             focus = await self.build_session_focus(
                 holdings=holdings or [], session_date=session_date
             )
@@ -873,8 +902,16 @@ class UniverseService:
                 else:
                     recon = None
                     if due:
-                        recon = await self.reconstitute_watchlist(holdings=holdings or [])
-                    hygiene = await self.hygiene_active_watchlist(holdings=holdings or [])
+                        recon = await self.reconstitute_watchlist(
+                            holdings=holdings or [],
+                            workflow_id=workflow_id,
+                            funnel_invocation_id=funnel_invocation_id,
+                        )
+                    hygiene = await self.hygiene_active_watchlist(
+                        holdings=holdings or [],
+                        workflow_id=workflow_id,
+                        funnel_invocation_id=funnel_invocation_id,
+                    )
                     focus = await self.build_session_focus(
                         holdings=holdings or [], session_date=session_date
                     )
@@ -890,7 +927,11 @@ class UniverseService:
 
         if not force and not await self.llm_refresh_due():
             last = await self.last_llm_refresh_at()
-            hygiene = await self.hygiene_active_watchlist(holdings=holdings or [])
+            hygiene = await self.hygiene_active_watchlist(
+                holdings=holdings or [],
+                workflow_id=workflow_id,
+                funnel_invocation_id=funnel_invocation_id,
+            )
             focus = await self.build_session_focus(
                 holdings=holdings or [], session_date=session_date
             )
@@ -913,6 +954,8 @@ class UniverseService:
             market_regime=market_regime,
             record_funnel=True,
             funnel_purpose="universe_refresh",
+            funnel_workflow_id=workflow_id,
+            funnel_invocation_id=funnel_invocation_id,
         )
         recon = await self.reconstitute_watchlist(holdings=holdings or [], screened=set(screened))
         paused = list(
@@ -1031,6 +1074,8 @@ class UniverseService:
         self,
         *,
         holdings: list[str] | None = None,
+        workflow_id: Any = None,
+        funnel_invocation_id: str | None = None,
     ) -> dict[str, Any]:
         """Pause active names that fail liquidity screen (holdings exempt)."""
         from app.universe.screener import screen_candidates
@@ -1050,7 +1095,11 @@ class UniverseService:
             self.session,
             self.settings,
             symbols,
-            funnel_ctx=self._screener_funnel_context("active_watchlist_hygiene"),
+            funnel_ctx=self._screener_funnel_context(
+                "active_watchlist_hygiene",
+                workflow_id=workflow_id,
+                invocation_id=funnel_invocation_id,
+            ),
         )
         reject_map = {h.symbol: h for h in result.rejected}
         now = utc_now()

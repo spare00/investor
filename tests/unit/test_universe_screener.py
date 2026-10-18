@@ -180,9 +180,14 @@ async def test_screen_candidates_records_population_and_outcomes(session: AsyncS
         "rejected_symbol_events": 1,
         "unobserved_symbol_events": 1,
         "linked_to_entry_pipeline": False,
+        "linked_by_workflow_id": False,
+        "linked_by_invocation_id": False,
     }
     assert "upstream_screener_population" not in report["not_yet_instrumented"]
-    assert report["linkage_gaps"] == ["upstream_screener_to_entry_pipeline_invocation"]
+    assert report["linkage_gaps"] == [
+        "upstream_screener_to_entry_pipeline_workflow",
+        "upstream_screener_to_entry_pipeline_invocation",
+    ]
 
     symbol_report = await funnel_report(
         session,
@@ -193,6 +198,8 @@ async def test_screen_candidates_records_population_and_outcomes(session: AsyncS
     )
     assert symbol_report["upstream_screener"]["status"] == "SYMBOL_FILTERED"
     assert symbol_report["upstream_screener"]["population_count"] is None
+    assert symbol_report["upstream_screener"]["linked_to_entry_pipeline"] is None
+    assert symbol_report["linkage_gaps"] == ["symbol_filter_may_hide_linked_events"]
 
     truncated_report = await funnel_report(
         session,
@@ -203,6 +210,8 @@ async def test_screen_candidates_records_population_and_outcomes(session: AsyncS
     assert truncated_report["truncated"] is True
     assert truncated_report["upstream_screener"]["status"] == "TRUNCATED"
     assert truncated_report["upstream_screener"]["population_count"] is None
+    assert truncated_report["upstream_screener"]["linked_to_entry_pipeline"] is None
+    assert truncated_report["linkage_gaps"] == ["bounded_report_may_hide_linked_events"]
 
 
 @pytest.mark.asyncio

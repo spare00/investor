@@ -241,6 +241,7 @@ class WorkflowService:
     ) -> WorkflowResult:
         started = datetime.now(UTC)
         wf = workflow_id or uuid4()
+        funnel_invocation_id = str(uuid4())
         notes: list[str] = []
 
         if not trading_controls.is_new_order_allowed():
@@ -282,6 +283,8 @@ class WorkflowService:
                     holdings=held,
                     market_regime=ctx.get("market_regime"),
                     themes=list(ctx.get("themes") or []),
+                    workflow_id=wf,
+                    funnel_invocation_id=funnel_invocation_id,
                 )
                 if refreshed.get("skipped") and refreshed.get("reason") == "min_interval":
                     notes.append("universe_refresh_deferred_weekly")
@@ -342,6 +345,7 @@ class WorkflowService:
             ],
             recent_lessons=await load_committee_lessons(self.session),
             outcome_pnls=await symbol_close_pnls(self.session),
+            funnel_invocation_id=funnel_invocation_id,
             event_sink=(lambda events: persist_funnel_events(self.session, events))
             if self.persist
             else None,

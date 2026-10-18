@@ -3,7 +3,7 @@
 원본: `docs/improvement_backlog_2026-10-15.md` (로컬 분석 문서로 gitignore 대상). 이 파일은 코드와 함께 보존하는 진행 기록이다.
 
 
-상태표 기준: 2026-10-18 Brisbane, 후속 45까지 반영. 상태는 backlog 완료 여부만 반복하지 않고 구현, 실제 자료/운영 검증, 외부 입력 대기를 구분한다. `완료`는 원래 완료 조건을 충족한 경우에만 쓰며, 코드 구현이 끝나도 자료·전진 검증이 남으면 그 내용을 상태에 적는다. 마지막 전체 unit 회귀는 후속 31의 1,129 passed/2 skipped이고, 이후 최신 관련 회귀는 후속 45의 49 passed다. 계산 버전은 1.5.0이다. 아래 표의 격리 worktree 산출물은 메인 통합·전체 회귀 전까지 구현 근거로 간주하지 않는다.
+상태표 기준: 2026-10-18 Brisbane, 후속 46까지 반영. 상태는 backlog 완료 여부만 반복하지 않고 구현, 실제 자료/운영 검증, 외부 입력 대기를 구분한다. `완료`는 원래 완료 조건을 충족한 경우에만 쓰며, 코드 구현이 끝나도 자료·전진 검증이 남으면 그 내용을 상태에 적는다. 마지막 전체 unit 회귀는 후속 31의 1,129 passed/2 skipped이고, 이후 최신 관련 회귀는 후속 46의 funnel·watchlist/workflow 54 passed다. 계산 버전은 1.5.0이다. 아래 표의 격리 worktree 산출물은 메인 통합·전체 회귀 전까지 구현 근거로 간주하지 않는다.
 
 | ID | 현재 상태 | 구현 근거 / 남은 완료 조건 |
 |---|---|---|
@@ -16,7 +16,7 @@
 | 07 | 체결 단위 수집 구현·legacy 대사 불완전 | `1315370` 및 후속 제출/동기화 경로가 broker execution ID별 부분체결·후행 commission을 멱등 보존한다. paper DB 541건 중 21건만 명시 execution ID와 적용 가능한 USD commission이 있고, 시작 inventory 미상 종료 19건(AUD 9/USD 10)의 과거 statement/초기 lot 대사가 필요하다. |
 | 08 | coverage repair 적용·검증 완료; NAV 귀속 제한은 02 | `8ab8820` 제한된 멱등 canonical 재집계·누락 감지. 2026-08-10~10-18 paper snapshot 19,899개 전체에 canonical row가 있음을 확인했다. 추가 legacy row는 `BROKER_EQUITY_UNATTRIBUTED`로 보존한다. 이 coverage 결과는 NAV attribution이 아니다. |
 | 09 | 저장 경로 구현·replay 범위 대기 | `9286102` 결과 영속화·고정 분석 cutoff·신뢰도·환경 분리. API와 CLI 재계산은 공통 helper로 전체 결과를 저장한다. 고정 전체 입력/SQL/offline replay 및 workflow 저장이 남는다. |
-| 10 | pipeline/broker 계측 및 upstream 모집단 구현·invocation 연결 대기 | `f556fe4`, `989af5f` pipeline/validator 및 broker ack·명시 execution별 영속 관측. 후속 45에서 universe 재구성·갱신·위생검사의 bounded screener 모집단과 심볼별 pass/drop/UNOBSERVED를 별도 invocation으로 계측했다. submit 실패와 aggregate-only fill detail 부족은 UNOBSERVED이며, upstream screener와 이후 entry pipeline 간 invocation 연결 및 broker 실자료 coverage가 남는다. |
+| 10 | pipeline/broker 및 upstream 모집단 계측·분석 workflow 연결 구현, 실자료 coverage 대기 | `f556fe4`, `989af5f` pipeline/validator 및 broker ack·명시 execution별 영속 관측. 후속 45에서 screener 모집단을 계측했고, 후속 46에서 `WorkflowService.run`이 refresh와 AgentPipeline에 같은 workflow/funnel invocation ID를 전달한다. screener별 run_ref는 구분한다. scheduler/manual refresh는 분석 pipeline이 없는 독립 실행이다. submit 실패와 aggregate-only fill detail 부족은 UNOBSERVED이며 broker 실자료 coverage가 남는다. |
 | 11 | live horizon 보호 수정·cohort 대조 대기 | `fabedee` watchlist 변경 시 live horizon/exit 제약이 덮어써지지 않게 수정했다. 다른 horizon 추가 진입 및 전체 경로/당시 버전 대조는 남는다. |
 | 12 | 진단 API/UI 구현·과거 상태 재현 대기 | 읽기 전용 `/performance/sleeve-supply`와 Performance 탭이 후보 부재·data 결손·분류 오류·조건 미충족을 관측 근거와 함께 표시한다. 과거 watchlist/mark 상태와 LLM 이후 gate 전체 재현은 남는다. |
 | 13 | startup identity runtime 확인·배포 증명 대기 | 앱 시작 identity를 SystemEvent/health에 기록한다. 2026-10-16 paper API 재기동·`/health` 및 intraday 복구 후 runtime을 확인했다. OS process 시작의 독립 증명과 과거 9/23·10/7 cohort 원인은 미확정이다. |
@@ -349,3 +349,9 @@
 - Universe 재구성·refresh·active-watchlist hygiene에서 실제 bounded 후보 입력 수와 심볼별 screener 통과, 유동성 탈락 사유, quote-data 부재 또는 비활성 screener의 UNOBSERVED를 `entry_funnel`에 기록한다. 대시보드 snapshot 조회는 기록하지 않아 반복 조회가 모집단 관측을 부풀리지 않는다.
 - screener invocation은 후속 pipeline invocation과 아직 연결되지 않으므로 별도 식별자로 보존하고 report에 `upstream_screener` 요약과 `linkage_gaps`를 노출한다. symbol-filtered/truncated 보고서는 완전 모집단 분모를 내놓지 않는다. 주문·위험 승인 정책은 바꾸지 않았다.
 - Codex가 직접 구현했으며 Claude Code 위임은 사용하지 않았다. 관련 screener·watchlist·entry-funnel 회귀 5개 파일 **49 passed**, Ruff 및 `git diff --check` 통과. upstream-to-pipeline linkage와 broker 실자료 coverage는 10의 남은 조건이다.
+
+## 후속 46 — 10 upstream screener와 분석 workflow 연결
+
+- `WorkflowService.run`이 동일 workflow ID와 funnel invocation ID를 universe refresh와 AgentPipeline에 전달한다. 재구성·갱신·active-watchlist hygiene 계측은 이를 보존하고 screener별 run_ref는 구분한다. scheduler/manual refresh에는 임의의 분석 ID를 만들지 않는다.
+- funnel report는 workflow ID와 invocation ID 연결을 각각 보여주며 filtered/truncated 결과에서 확인할 수 없는 연결은 미확정으로 반환한다. workflow-only와 exact invocation 연결을 각각 회귀로 확인했다.
+- 관련 funnel·watchlist/workflow 회귀 6개 파일 **54 passed**, Ruff 및 `git diff --check`를 통과했다. Claude Code 위임은 사용하지 않았다. 독립 scheduler/manual refresh는 분석 pipeline과 연결되지 않으며, broker 실자료 coverage는 남는다.
