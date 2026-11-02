@@ -3073,6 +3073,60 @@
       el.innerHTML = hint + dataTable(headers, body, headers.length);
     }
 
+    function pauseReason(r) {
+      return (
+        (r.payload && (r.payload.pause_reason || r.payload.reason)) ||
+        r.notes ||
+        r.thesis ||
+        "paused"
+      );
+    }
+
+    /** Same chrome as the membership roster: one shared thesis in the caption, names in a short table. */
+    function renderPausedUniverse(pausedRows) {
+      if (!pausedRows.length) return "";
+      const groups = new Map();
+      for (const r of pausedRows) {
+        const why = String(pauseReason(r));
+        if (!groups.has(why)) groups.set(why, []);
+        groups.get(why).push(r);
+      }
+      const bulk = [];
+      const rest = [];
+      for (const [why, list] of groups) {
+        if (list.length >= 4) bulk.push([why, list]);
+        else rest.push(...list.map((r) => ({ r, why })));
+      }
+      bulk.sort((a, b) => b[1].length - a[1].length);
+      const blocks = bulk.map(([why, list]) => {
+        const sample = list[0] || {};
+        const meta = [sample.horizon_label_ko || sample.horizon, sample.source]
+          .filter(Boolean)
+          .join(" · ");
+        const body = list.map((r) => `<tr>
+          <td class="mono">${esc(r.symbol)}</td>
+          <td>${esc(r.priority ?? "—")}</td>
+        </tr>`).join("");
+        return `<div class="universe-roster">
+          <div class="muted" style="margin:0.35rem 0.45rem">Paused${meta ? ` · ${esc(meta)}` : ""} · ${esc(why)} · ${list.length}</div>
+          ${dataTable(["Symbol", "Pri"], body, 2)}
+        </div>`;
+      });
+      if (rest.length) {
+        const body = rest.map(({ r, why }) => `<tr>
+          <td class="mono">${esc(r.symbol)}</td>
+          <td>${esc(r.priority ?? "—")}</td>
+          <td>${esc(r.horizon_label_ko || r.horizon || "—")}</td>
+          <td class="muted">${esc(why)}</td>
+        </tr>`).join("");
+        blocks.push(`<div class="universe-roster">
+          <div class="muted" style="margin:0.35rem 0.45rem">Paused · other · ${rest.length}</div>
+          ${dataTable(["Symbol", "Pri", "Hz", "Thesis"], body, 4)}
+        </div>`);
+      }
+      return blocks.join("");
+    }
+
     function renderUniverse(u) {
       const meta = document.getElementById("universeMeta");
       const focusEl = document.getElementById("universeFocus");
@@ -3151,22 +3205,7 @@
         ].filter(Boolean).join(" ");
       }
       if (pausedEl) {
-        if (pausedRows.length) {
-          pausedEl.innerHTML =
-            `<div class="muted" style="margin-bottom:0.35rem">Paused</div>` +
-            pausedRows
-              .map((r) => {
-                const why =
-                  (r.payload && (r.payload.pause_reason || r.payload.reason)) ||
-                  r.notes ||
-                  r.thesis ||
-                  "paused";
-                return pill(`${r.symbol}: ${why}`, "warn");
-              })
-              .join(" ");
-        } else {
-          pausedEl.innerHTML = "";
-        }
+        pausedEl.innerHTML = renderPausedUniverse(pausedRows);
       }
       if (bookEl) {
         const usage = u.book_usage || {};
