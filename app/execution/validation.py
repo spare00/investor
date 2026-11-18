@@ -210,9 +210,19 @@ class ExecutionValidator:
             if plan.action in {SymbolAction.HOLD, SymbolAction.NO_TRADE, SymbolAction.STAY_CASH}:
                 _candidate(plan, funnel.STATUS_DROP, f"informational_action:{plan.action.value}")
                 continue  # informational only — not an order, not a rejection
-            # Per-symbol venue when allowlist is the default primary set; callers that
-            # pass entry_universe already scoped the book.
-            plan_venue = venue_for_symbol(plan.symbol, self.settings).value
+            # The originating book knows dynamic candidates not in the static
+            # allowlist. Exits without a book use the held position's venue.
+            book_venue = (getattr(decision.trace, "book", None) or {}).get("venue")
+            held_venues = {
+                p.venue
+                for p in portfolio.positions
+                if p.symbol.upper() == plan.symbol.upper() and p.quantity
+            }
+            plan_venue = venue_for_symbol(
+                plan.symbol,
+                self.settings,
+                venue=book_venue or (next(iter(held_venues)) if len(held_venues) == 1 else None),
+            ).value
             plan_allowlist = (
                 entry_universe
                 if entry_universe is not None

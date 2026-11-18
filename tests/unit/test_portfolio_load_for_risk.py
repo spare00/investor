@@ -101,3 +101,45 @@ async def test_load_for_risk_falls_back_when_unarmed(session: AsyncSession) -> N
     assert note == "portfolio_db_fallback"
     assert state.equity == 100_000.0
     assert state.positions == []
+
+
+async def test_position_weight_converts_native_value_to_account_currency(session) -> None:
+    from datetime import UTC, datetime
+
+    from app.models import PortfolioSnapshot, Position
+
+    now = datetime.now(UTC)
+    session.add(
+        Position(
+            symbol="AEP",
+            quantity=10,
+            market_value=1000,
+            cost_basis=900,
+            currency="USD",
+            venue="US",
+            as_of=now,
+        )
+    )
+    session.add(
+        PortfolioSnapshot(
+            as_of=now,
+            equity=10000,
+            cash=8500,
+            cash_pct=85,
+            gross_exposure_pct=15,
+            payload={
+                "base_currency": "AUD",
+                "account": {
+                    "raw_account_values": [
+                        {"tag": "ExchangeRate", "currency": "USD", "value": "1.5"}
+                    ]
+                },
+            },
+        )
+    )
+    await session.flush()
+    state = await PositionManager(
+        session, settings=Settings(_env_file=None)
+    ).portfolio_state_input()
+    assert state.positions[0].weight_pct == 15
+    assert state.positions[0].market_value == 1000  # native prices still size exits

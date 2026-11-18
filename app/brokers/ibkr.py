@@ -132,6 +132,9 @@ class IbkrBroker:
             except ImportError as exc:  # pragma: no cover
                 raise BrokerError("ib_async_not_installed") from exc
 
+            from app.brokers.ibkr_time import install_execution_time_parser
+
+            install_execution_time_parser()
             ib = IB()
             host = self.settings.ibkr_host
             port = int(self.settings.ibkr_port)

@@ -198,7 +198,9 @@ class IbkrMarketDataProvider:
         # universe includes dual-listed names. Bound each ticker instead of
         # aborting the whole snapshot at 15s (that previously returned 0 quotes
         # even after Gateway had already accepted the MD client).
-        ticker_timeout = 5.0
+        # tickSnapshotEnd normally arrives ~11s after the request. A 5s
+        # timeout discards even healthy quotes before reqTickersAsync returns.
+        ticker_timeout = 15.0
         outer_timeout = max(60.0, ticker_timeout * max(4, len(syms) + 2))
         try:
             out = await asyncio.wait_for(
@@ -268,24 +270,26 @@ class IbkrMarketDataProvider:
                 contracts.append(contract)
         if not contracts:
             return []
-        tickers: list[Any] = []
-        for contract in contracts:
-            sym = str(getattr(contract, "symbol", "") or "").upper()
-            try:
-                batch = await asyncio.wait_for(
-                    ib.reqTickersAsync(contract),
-                    timeout=ticker_timeout,
-                )
-            except TimeoutError:
-                logger.warning(
-                    "ibkr_ticker_timeout",
-                    symbol=sym,
-                    timeout_s=ticker_timeout,
-                    currency=getattr(contract, "currency", None),
-                    exchange=getattr(contract, "primaryExchange", None),
-                )
-                continue
-            tickers.extend(batch or [])
+        # Bound concurrency without paying the snapshot's 11s window per name.
+        semaphore = asyncio.Semaphore(8)
+
+        async def snapshot(contract: Any) -> list[Any]:
+            async with semaphore:
+                try:
+                    return (
+                        await asyncio.wait_for(ib.reqTickersAsync(contract), timeout=ticker_timeout)
+                        or []
+                    )
+                except TimeoutError:
+                    logger.warning(
+                        "ibkr_ticker_timeout",
+                        symbol=getattr(contract, "symbol", None),
+                        timeout_s=ticker_timeout,
+                    )
+                    return []
+
+        batches = await asyncio.gather(*(snapshot(contract) for contract in contracts))
+        tickers = [ticker for batch in batches for ticker in batch]
         # Brief settle for delayed ticks, then retry only names still missing a last.
         await asyncio.sleep(0.4)
         have = {str(t.contract.symbol).upper() for t in tickers if t.contract}
@@ -330,6 +334,8 @@ class IbkrMarketDataProvider:
                         or getattr(t.contract, "exchange", None),
                         "currency": getattr(t.contract, "currency", None),
                         "last": last,
+                        "market_data_type": getattr(t, "marketDataType", None),
+                        "quote_time": t.time.isoformat() if getattr(t, "time", None) else None,
                         "close": getattr(t, "close", None),
                         "market_price": getattr(t, "marketPrice", lambda: None)(),
                     },

@@ -232,3 +232,26 @@ def test_endpoint_rejects_an_out_of_range_observation_age(http_client) -> None:
     )
 
     assert response.status_code == 422
+
+
+async def test_unlabelled_risk_halt_is_visible_in_cash_reasons(session) -> None:
+    event = funnel_event(1)
+    event.context = {
+        "stage": "risk_gate",
+        "status": "DROP",
+        "reason": "no_market_quotes",
+        "venue": "AU",
+    }
+    session.add(event)
+    await session.flush()
+    result = await entry_funnel_reasons(session, start=START, end=END)
+    assert result["observed_blocks"] == [
+        {
+            "venue": "AU",
+            "horizon": "unassigned",
+            "stage": "risk_gate",
+            "status": "DROP",
+            "reason": "no_market_quotes",
+            "event_count": 1,
+        }
+    ]

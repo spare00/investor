@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from datetime import UTC, datetime
+from math import isfinite
 from typing import Any
 from uuid import uuid4
 
@@ -421,6 +422,28 @@ class PositionManager:
             )
         equity = snap.equity or 1.0
         payload = snap.payload if isinstance(snap.payload, dict) else {}
+        from app.market.fx import fx_rate, parse_fx_rates
+        from app.market.venues import get_venue_spec
+
+        base_currency = str(payload.get("base_currency") or "USD").upper()
+        rates = parse_fx_rates(self.settings.fx_rates)
+        account = payload.get("account") or {}
+        for value in account.get("raw_account_values") or []:
+            if value.get("tag") != "ExchangeRate":
+                continue
+            try:
+                rate = float(value.get("value"))
+            except (TypeError, ValueError):
+                continue
+            if isfinite(rate) and rate > 0:
+                rates[f"{value.get('currency', '').upper()}{base_currency}"] = rate
+        weights = {}
+        for position in positions:
+            currency = position.currency or get_venue_spec(position.venue or "US").currency
+            rate = fx_rate(rates, currency, base_currency)
+            if position.quantity and (rate is None or not isfinite(rate)):
+                raise BrokerError(f"position_weight_fx_unavailable:{position.symbol}:{currency}")
+            weights[position.id] = position.market_value * (rate or 1.0) / equity * 100.0
         return PortfolioStateInput(
             as_of=snap.as_of,
             equity=snap.equity,
@@ -435,7 +458,7 @@ class PositionManager:
                     cost_basis=p.cost_basis,
                     unrealized_pnl=p.unrealized_pnl,
                     sector=p.sector,
-                    weight_pct=(p.market_value / equity * 100.0) if equity else 0.0,
+                    weight_pct=weights[p.id],
                     venue=getattr(p, "venue", None) or "US",
                     currency=getattr(p, "currency", None),
                     con_id=int(getattr(p, "con_id", 0) or 0) or None,

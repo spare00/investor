@@ -150,3 +150,24 @@ def test_unmarked_zero_is_not_the_last_mark() -> None:
         metadata_json: dict[str, object] = {}
 
     assert lifecycle_pnl(_Row()) is None
+
+
+def test_contract_identity_matches_smart_routes_but_not_different_securities() -> None:
+    from dataclasses import replace
+
+    buy = _fill(
+        "XYZ", "buy", 10, 100, datetime(2026, 11, 1, tzinfo=UTC), currency="USD", venue="US", fee=1
+    )
+    sell = _fill(
+        "XYZ", "sell", 10, 110, datetime(2026, 11, 2, tzinfo=UTC), currency="USD", venue="US", fee=1
+    )
+    buy = replace(buy, con_id=123, exchange="NYSE")
+    sell = replace(sell, con_id=123, exchange="NASDAQ")
+    ledger = reconstruct_fifo([buy, sell])
+    assert len(ledger.books) == 1
+    assert ledger.books[0].closes[0].gross_pnl == 100
+    assert ledger.books[0].closes[0].fee == 2
+    assert not ledger.books[0].open_lots
+    separate = reconstruct_fifo([buy, replace(sell, con_id=456)])
+    assert len(separate.books) == 2
+    assert next(c for b in separate.books for c in b.closes).gross_pnl is None

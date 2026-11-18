@@ -745,3 +745,28 @@ def test_validator_horizon_cap_scopes_held_by_venue() -> None:
     )
     assert result.approved is True
     assert len(result.intents) == 1
+
+
+def test_dynamic_au_entry_keeps_originating_book() -> None:
+    from app.core.config import Settings
+
+    decision = _buy_decision()
+    decision.trace.book = {"venue": "AU"}
+    decision.symbol_actions[0].symbol = "MQG"
+    settings = Settings(_env_file=None, broker_provider="mock", trade_allowlist_au="CBA,VAS")
+    result = ExecutionValidator(settings=settings, controls=TradingControls()).validate(
+        decision,
+        portfolio=PortfolioRiskView(
+            equity=100_000,
+            cash=100_000,
+            cash_pct=100,
+            gross_exposure_pct=0,
+            base_currency="AUD",
+        ),
+        latest_prices={"MQG": 100},
+        data_quality_score=1,
+        entry_universe={"MQG"},
+        horizon_by_symbol={"MQG": "short"},
+    )
+    assert result.approved, result.rejections
+    assert result.intents[0].venue == "AU"

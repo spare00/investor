@@ -4177,6 +4177,13 @@
               <td>${fmtNum(book.deviation_pct_points, 1)} pp · AUD ${fmtNum(book.deviation_amount_aud)}</td>
               <td>AUD ${fmtNum(book.uninvested_amount_aud)}</td></tr>`);
           }
+          const reasonRows = (targets?.entry_funnel_reasons?.observed_blocks || []).slice(0, 12).map((item) =>
+            `<tr><td>${esc(item.venue)} / ${esc(item.horizon)}</td><td>${esc(item.stage)}</td>
+            <td>${esc(item.reason)}</td><td>${fmtNum(item.event_count, 0)}</td></tr>`).join("");
+          const explanations = (targets?.latest_decisions || []).map((item) =>
+            `<div class="muted">${esc(item.venue)} · ${esc(fmtEt(item.as_of))} · CIO explanation (unverified): ${esc(item.reason || item.action)}</div>`).join("");
+          const reportedCash = targets?.reported_cash;
+          const cashNote = reportedCash ? `Reported cash ${fmtNum(reportedCash.cash_pct, 1)}% · target 20%, floor 10%. Excess cash needs an evidenced reason; no signal is not proof of valid waiting.` : "Cash observation unavailable.";
           const coverage = `Coverage ${fmtPct(targets?.coverage_ratio)} · ${fmtNum((targets?.covered_seconds || 0) / 3600, 1)}h observed · ${fmtNum((targets?.unknown_seconds || 0) / 3600, 1)}h unknown`;
           const asOf = latest?.as_of ? ` · latest ${fmtEt(latest.as_of)}` : "";
           const environment = targets?.historical_broker_environment || "UNVERIFIED";
@@ -4189,6 +4196,10 @@
           targetHost.innerHTML = `${pill(esc(status), tone)} <span class="muted">${esc(targets?.reason || coverage + asOf + ` · ${environment}`)}</span>
             ${dataTable(["Book", "Current", "Target", "Deviation", "Shortfall / capacity"], rows.join(""))}
             <div class="muted">${esc(coverage + asOf + ` · ${environment}`)} · Unknown intervals are excluded; unattributed holdings keep sleeve weights as lower bounds.</div>
+            <div class="muted">${esc(cashNote)}</div>
+            ${explanations}
+            ${dataTable(["Venue / book", "Blocked at", "Observed reason", "Events"], reasonRows)}
+            <div class="muted">Repeated observations, not missed-trade counts. ${targets?.entry_funnel_reasons?.truncated ? "Partial scan — narrow the period." : ""}</div>
             ${alerts}<div class="muted">${esc(targets?.note || "Read-only measurement; no allocation or order is changed.")}</div>`;
         }
       }

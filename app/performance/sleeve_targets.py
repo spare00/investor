@@ -38,7 +38,7 @@ from typing import Any
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.models import PortfolioSnapshot, PositionLifecycle, SystemEvent
+from app.models import CIODecisionRecord, PortfolioSnapshot, PositionLifecycle, SystemEvent
 from app.performance.entry_provenance import frozen_horizon
 from app.performance.reaggregation import validate_bounds
 from app.performance.snapshot_allocation import snapshot_inventory
@@ -566,10 +566,11 @@ def _exceptions(
             {
                 "code": EXCEPTION_NO_OBSERVED_CANDIDATE,
                 "subject": "cash",
-                "allowed": True,
+                "allowed": None,
+                "assessment": "UNVERIFIED",
                 "amount_aud": surplus,
-                "basis": "a book stands down until its own setup appears; no candidate "
-                "passed any observed funnel stage in this window",
+                "basis": "No observed pass is not proof of valid waiting: missing data, "
+                "execution failures and incomplete instrumentation can also prevent entry.",
             }
         )
     return out
@@ -658,8 +659,19 @@ async def entry_funnel_reasons(
     drops: dict[str, Counter] = {}
     passes: Counter = Counter()
     unlabelled = 0
+    all_drops: Counter = Counter()
     for row in rows:
         event = row.context if isinstance(row.context, dict) else {}
+        if event.get("status") in {"DROP", "UNOBSERVED"}:
+            all_drops[
+                (
+                    event.get("venue") or "unknown",
+                    event.get("horizon") or "unassigned",
+                    event.get("stage") or "unknown",
+                    event.get("status"),
+                    event.get("reason") or "unknown",
+                )
+            ] += 1
         book = _book(event.get("horizon"))
         if book is None:
             unlabelled += 1
@@ -688,6 +700,17 @@ async def entry_funnel_reasons(
         "event_count": len(rows),
         "truncated": truncated,
         "events_without_book_label": unlabelled,
+        "observed_blocks": [
+            {
+                "venue": key[0],
+                "horizon": key[1],
+                "stage": key[2],
+                "status": key[3],
+                "reason": key[4],
+                "event_count": count,
+            }
+            for key, count in sorted(all_drops.items(), key=lambda item: (-item[1], item[0]))
+        ],
         "totals": {
             "pass_events": sum(passes.values()),
             "drop_events": sum(sum(counter.values()) for counter in drops.values()),
@@ -741,7 +764,7 @@ async def cash_sleeve_targets_report(
     lifecycles = [
         lc for lc in lifecycles if lc.closed_at is None or _utc(lc.closed_at) >= start - max_age
     ]
-    return cash_sleeve_targets(
+    report = cash_sleeve_targets(
         rows,
         lifecycles,
         start=start,
@@ -752,3 +775,47 @@ async def cash_sleeve_targets_report(
             session, start=start, end=end, limit=funnel_limit
         ),
     )
+
+    decisions = list(
+        (
+            await session.execute(
+                select(CIODecisionRecord)
+                .where(
+                    CIODecisionRecord.decision_timestamp >= start,
+                    CIODecisionRecord.decision_timestamp <= end,
+                )
+                .order_by(CIODecisionRecord.decision_timestamp.desc())
+                .limit(100)
+            )
+        ).scalars()
+    )
+    latest_by_venue = {}
+    for decision in decisions:
+        payload = decision.payload or {}
+        venue = (
+            payload.get("venue")
+            or ((payload.get("trace") or {}).get("book") or {}).get("venue")
+            or "unknown"
+        )
+        if venue not in latest_by_venue:
+            latest_by_venue[venue] = {
+                "venue": venue,
+                "as_of": decision.decision_timestamp.isoformat(),
+                "action": decision.portfolio_action,
+                "reason": decision.reason_not_to_trade,
+                "basis": "CIO explanation, not independently verified",
+                "decision_id": str(decision.id),
+            }
+    report["latest_decisions"] = list(latest_by_venue.values())
+    report["reported_cash"] = (
+        {
+            "as_of": rows[-1].as_of.isoformat(),
+            "cash_pct": rows[-1].cash_pct,
+            "target_pct": CASH_TARGET_PCT,
+            "floor_pct": CASH_HARD_PCT,
+            "basis": "broker reported; allocation reconciliation is separate",
+        }
+        if rows
+        else None
+    )
+    return report

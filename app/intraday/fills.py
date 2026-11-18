@@ -88,6 +88,16 @@ def fill_from_execution(execution: Execution, order: Order | None) -> FillRecord
     account = str(
         exec_raw.get("account") or order_raw.get("account") or order_raw.get("account_id") or ""
     ).strip()
+    broker = order_raw.get("broker_sync") or order_raw.get("broker") or {}
+    if not isinstance(broker, dict):
+        broker = {}
+    raw_con_id = exec_raw.get("con_id") or order_raw.get("con_id") or broker.get("con_id")
+    try:
+        con_id = int(raw_con_id) if raw_con_id else None
+    except (TypeError, ValueError):
+        con_id = None
+    if con_id is not None and con_id <= 0:
+        con_id = None
     return FillRecord(
         symbol=str(execution.symbol or "").upper(),
         side=side,
@@ -100,6 +110,7 @@ def fill_from_execution(execution: Execution, order: Order | None) -> FillRecord
         account=account,
         fee=fee_in_asset_currency(exec_raw, currency),
         fill_id=str(execution.id),
+        con_id=con_id,
     )
 
 

@@ -396,3 +396,19 @@ async def test_account_cash_evidence_uses_ibkr_native_currency_ledger_rows() -> 
         ("AUD", "322646.19", "$LEDGER-CashBalance"),
         ("USD", "272472.63", "$LEDGER-CashBalance"),
     }
+
+
+def test_hyphenated_execution_time_is_utc_independent_of_host() -> None:
+    from datetime import UTC, datetime
+
+    from ib_async import decoder
+
+    from app.brokers.ibkr_time import install_execution_time_parser
+
+    install_execution_time_parser()
+    assert decoder.parseIBDatetime("20261104-15:38:19") == datetime(
+        2026, 11, 4, 15, 38, 19, tzinfo=UTC
+    )
+    # Explicit zones remain explicit; legacy local times are not guessed as UTC.
+    assert decoder.parseIBDatetime("20261104  15:38:19").tzinfo is None
+    assert decoder.parseIBDatetime("20261104 15:38:19 UTC").utcoffset().total_seconds() == 0

@@ -107,6 +107,7 @@ class FillRecord:
     account: str = ""
     fee: float | None = None
     fill_id: str = ""
+    con_id: int | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -212,9 +213,8 @@ def _adopt_single_identity(fills: list[FillRecord]) -> list[FillRecord]:
 def reconstruct_fifo(fills: list[FillRecord]) -> FifoLedger:
     """Match buys and sells per account, venue, currency, and symbol.
 
-    Exchange splits the book only when the same identity traded on more than
-    one exchange. A missing exchange does not become its own book when the
-    others agree.
+    Known contract ids identify securities across routing exchanges. Legacy
+    fills without contract evidence retain exchange separation.
     """
     usable: list[FillRecord] = []
     skipped = 0
@@ -238,6 +238,17 @@ def reconstruct_fifo(fills: list[FillRecord]) -> FifoLedger:
 
     books: list[FifoBook] = []
     for key, items in grouped.items():
+        contract_ids = {f.con_id for f in items if f.con_id}
+        if contract_ids:
+            sole_id = next(iter(contract_ids)) if len(contract_ids) == 1 else None
+            contracts: dict[int | None, list[FillRecord]] = {}
+            for fill in items:
+                contracts.setdefault(fill.con_id or sole_id, []).append(fill)
+            for subset in contracts.values():
+                exchanges = {f.exchange for f in subset if f.exchange}
+                exchange = next(iter(exchanges)) if len(exchanges) == 1 else "SMART"
+                books.append(_fifo_book(key, exchange, subset))
+            continue
         exchanges = {f.exchange for f in items if f.exchange}
         if len(exchanges) <= 1:
             books.append(_fifo_book(key, next(iter(exchanges), ""), items))

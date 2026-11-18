@@ -468,6 +468,7 @@ def _sleeve_weights(payload: CIOInput) -> dict[str, dict[str, float]]:
             "w": round(weight, 1),
             "aim": sleeve_target(name),
             "max": sleeve_ceiling(name),
+            "room": round(max(0.0, sleeve_ceiling(name) - weight), 2),
         }
         for name, weight in used.items()
     }
@@ -526,6 +527,8 @@ def cio_brief(payload: CIOInput) -> str:
         data["lessons"] = payload.recent_lessons[: budget.lessons]
     return _ask(
         "You own the size of the whole book. Read sleeves and cash before every buy or sell. "
+        "Sleeve w and room are code-calculated percent of account equity. "
+        "Do not claim a sleeve is full when room is positive. "
         "Each sleeve aims at 20 and may sit a little under or over, up to max. "
         "Cash aims at 20 and may fall to the floor of 10 so a sleeve can use that buffer. "
         "Invested book stops at 90. Do not add once a sleeve is at max. "
