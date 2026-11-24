@@ -4,6 +4,8 @@ from __future__ import annotations
 
 from unittest.mock import patch
 
+import pytest
+
 from app.collectors.market_data import (
     IbkrMarketDataProvider,
     StubMarketDataProvider,
@@ -113,3 +115,52 @@ async def test_snapshot_waits_for_ibkr_completion_window(monkeypatch) -> None:
     assert quotes[0].last == 100
     assert quotes[0].raw_payload["market_data_type"] == 1
     assert all(t > 11 for t in timeouts)
+
+
+async def test_ibkr_session_snapshot_supplies_scalp_filter_inputs(monkeypatch) -> None:
+    from datetime import UTC, datetime
+    from types import SimpleNamespace
+    from unittest.mock import AsyncMock
+
+    from app.services.normalize import normalize_market_quote
+    from app.universe.tape_focus import select_setup_symbols
+
+    provider = IbkrMarketDataProvider(Settings(_env_file=None))
+    contract = SimpleNamespace(symbol="NVDA", currency="USD")
+    snapshot = SimpleNamespace(
+        contract=contract,
+        last=105,
+        open=102,
+        high=106,
+        low=101,
+        close=100,
+        bid=104.99,
+        ask=105.01,
+        volume=5000,
+        marketDataType=1,
+    )
+    ib = SimpleNamespace(reqTickersAsync=AsyncMock(return_value=[snapshot]))
+    monkeypatch.setattr(provider, "_qualify", AsyncMock(return_value=contract))
+    regular = datetime(2026, 11, 23, 15, tzinfo=UTC)
+    premarket = datetime(2026, 11, 23, 14, tzinfo=UTC)
+
+    async def collect(now):
+        return (
+            await provider._fetch_quotes_inner(
+                ib, object, ["NVDA"], con_ids=None, now=now, venue="US", ticker_timeout=15
+            )
+        )[0]
+
+    quote = await collect(regular)
+    assert (quote.open, quote.high, quote.low) == (102, 106, 101)
+    assert quote.gap_pct == pytest.approx(2.0)
+    assert select_setup_symbols(
+        [normalize_market_quote(quote)],
+        horizon_by_symbol={"NVDA": "scalp"},
+        holdings=[],
+        limit=10,
+        regime="RISK_ON",
+    ) == ["NVDA"]
+    quote = await collect(premarket)
+    assert (quote.open, quote.high, quote.low, quote.gap_pct) == (None, None, None, None)
+    assert quote.premarket_change_pct == pytest.approx(5.0)

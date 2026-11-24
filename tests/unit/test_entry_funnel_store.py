@@ -9,6 +9,7 @@ from sqlalchemy import select
 from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
 
 from app.agents.pipeline import AgentPipeline
+from app.collectors.base import RawMarketQuote
 from app.core.config import Settings
 from app.core.database import Base
 from app.models import SystemEvent
@@ -16,6 +17,47 @@ from app.observability import entry_funnel as funnel
 from app.observability.entry_funnel_store import funnel_report, persist_funnel_events
 from app.schemas.risk_manager import PortfolioStateInput
 from app.services.collection import CollectionBundle
+from app.services.normalize import normalize_market_quote
+
+
+@pytest.mark.asyncio
+async def test_tradable_index_is_quant_candidate_and_counted_once_on_tape():
+    now = datetime.now(UTC)
+    pipeline = AgentPipeline(settings=Settings(app_env="test"))
+    pipeline.mi.run = AsyncMock(return_value=None)
+    pipeline.macro.run = AsyncMock(return_value=None)
+    pipeline.quant.run = AsyncMock(side_effect=RuntimeError("stop_after_quant_input"))
+    workflow = uuid4()
+    collection = CollectionBundle(
+        workflow_id=workflow,
+        collected_at=now,
+        markets=[
+            normalize_market_quote(
+                RawMarketQuote(symbol=symbol, as_of=now, provider="fixture", last=100)
+            )
+            for symbol in ("SPY", "QQQ", "NVDA")
+        ],
+    )
+    portfolio = PortfolioStateInput(
+        as_of=now, equity=10000, cash=10000, cash_pct=100, gross_exposure_pct=0
+    )
+    events = AsyncMock()
+    with pytest.raises(RuntimeError, match="stop_after_quant_input"):
+        await pipeline.run_from_collection(
+            collection,
+            portfolio=portfolio,
+            entry_universe=["NVDA", "QQQ"],
+            venue="US",
+            event_sink=events,
+        )
+    payload = pipeline.quant.run.await_args.args[0]
+    assert [bar.symbol for bar in payload.index_bars] == ["SPY", "QQQ"]
+    assert [bar.symbol for bar in payload.symbol_bars] == ["QQQ", "NVDA"]
+    tape = [
+        row for call in events.await_args_list for row in call.args[0] if row["stage"] == "tape"
+    ]
+    assert [row["count"] for row in tape if row["symbol"] is None] == [3]
+    assert sorted(row["symbol"] for row in tape if row["symbol"]) == ["NVDA", "QQQ", "SPY"]
 
 
 @pytest.mark.asyncio

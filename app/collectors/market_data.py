@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 from datetime import UTC, datetime
+from math import isfinite
 from typing import Any
 
 from app.collectors.base import MarketDataProvider, RawMarketQuote
@@ -308,6 +309,10 @@ class IbkrMarketDataProvider:
                     timeout_s=ticker_timeout,
                 )
         by_sym = {str(t.contract.symbol).upper(): t for t in tickers if t.contract}
+        from app.market.calendar import MarketCalendarService
+
+        phase = MarketCalendarService(self.settings, venue=venue).get_market_status(now).phase
+        regular = phase in {"REGULAR", "CLOSING_WINDOW", "FORCE_CLOSE_WINDOW"}
         for sym in syms:
             t = by_sym.get(sym)
             if t is None:
@@ -317,17 +322,43 @@ class IbkrMarketDataProvider:
             if last is None or last <= 0:
                 logger.warning("ibkr_ticker_no_price", symbol=sym)
                 continue
-            bid = float(t.bid) if t.bid and t.bid > 0 else None
-            ask = float(t.ask) if t.ask and t.ask > 0 else None
+            bid = self._positive_tick(t, "bid")
+            ask = self._positive_tick(t, "ask")
+            previous_close = self._positive_tick(t, "close")
+            last_trade = self._positive_tick(t, "last")
+            open_price = self._positive_tick(t, "open") if regular and last_trade else None
+            high = self._positive_tick(t, "high") if open_price else None
+            low = self._positive_tick(t, "low") if open_price else None
+            if (
+                high is not None
+                and low is not None
+                and not (
+                    low <= min(last, open_price or last) <= max(last, open_price or last) <= high
+                )
+            ):
+                high = low = None
             out.append(
                 RawMarketQuote(
                     symbol=sym,
                     as_of=now,
                     provider=self.name,
                     last=float(last),
+                    open=open_price,
+                    high=high,
+                    low=low,
                     bid=bid,
                     ask=ask,
-                    volume=float(t.volume) if t.volume and t.volume > 0 else None,
+                    volume=self._positive_tick(t, "volume"),
+                    gap_pct=(
+                        100 * (open_price / previous_close - 1)
+                        if open_price and previous_close
+                        else None
+                    ),
+                    premarket_change_pct=(
+                        100 * (last_trade / previous_close - 1)
+                        if phase == "PREMARKET" and last_trade and previous_close
+                        else None
+                    ),
                     raw_payload={
                         "con_id": getattr(t.contract, "conId", None),
                         "exchange": getattr(t.contract, "primaryExchange", None)
@@ -336,7 +367,7 @@ class IbkrMarketDataProvider:
                         "last": last,
                         "market_data_type": getattr(t, "marketDataType", None),
                         "quote_time": t.time.isoformat() if getattr(t, "time", None) else None,
-                        "close": getattr(t, "close", None),
+                        "close": previous_close,
                         "market_price": getattr(t, "marketPrice", lambda: None)(),
                     },
                 )
@@ -370,6 +401,14 @@ class IbkrMarketDataProvider:
             return None
 
     @staticmethod
+    def _positive_tick(ticker: Any, attr: str) -> float | None:
+        try:
+            value = float(getattr(ticker, attr, None))
+        except (TypeError, ValueError):
+            return None
+        return value if isfinite(value) and value > 0 else None
+
+    @staticmethod
     def _last_price(ticker: Any) -> float | None:
         for attr in ("last", "close", "midpoint"):
             val = getattr(ticker, attr, None)
@@ -382,13 +421,13 @@ class IbkrMarketDataProvider:
                 f = float(val) if val is not None else 0.0
             except (TypeError, ValueError):
                 f = 0.0
-            if f > 0:
+            if isfinite(f) and f > 0:
                 return f
         mp = getattr(ticker, "marketPrice", None)
         if callable(mp):
             try:
                 f = float(mp())
-                if f > 0:
+                if isfinite(f) and f > 0:
                     return f
             except Exception:  # noqa: BLE001
                 return None

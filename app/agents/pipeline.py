@@ -403,6 +403,9 @@ class AgentPipeline:
         )
         index_bars = []
         symbol_bars = []
+        tradable_indexes = {symbol.upper() for symbol in entry_list} | {
+            position.symbol.upper() for position in portfolio.positions
+        }
         vix = None
         for m in collection.markets:
             history = []
@@ -445,15 +448,16 @@ class AgentPipeline:
             )
             if m.symbol in index_syms:
                 index_bars.append(bar)
-            else:
+            if m.symbol not in index_syms or m.symbol in tradable_indexes:
                 symbol_bars.append(bar)
             if m.vix is not None:
                 vix = m.vix
 
+        tape_symbols = {bar.symbol for bar in [*index_bars, *symbol_bars]}
         await _emit(
             funnel.stage_counts(
                 funnel_ctx,
-                {funnel.STAGE_TAPE: len(symbol_bars) + len(index_bars)},
+                {funnel.STAGE_TAPE: len(tape_symbols)},
                 stages=(funnel.STAGE_TAPE,),
             ),
         )
@@ -461,7 +465,7 @@ class AgentPipeline:
             funnel.symbol_events(
                 funnel_ctx,
                 funnel.STAGE_TAPE,
-                passed=[bar.symbol for bar in [*index_bars, *symbol_bars]],
+                passed=sorted(tape_symbols),
                 horizons=horizon_by_symbol,
                 pass_reason="quant_bar_input_supplied",
             )
