@@ -29,6 +29,10 @@ def _bar(raw: Any) -> BarSnapshot | None:
     symbol = str(getattr(raw, "symbol", "") or "").upper().strip()
     if not symbol:
         return None
+    payload = getattr(raw, "raw_payload", None) or {}
+    current_market_data = getattr(raw, "provider", None) != "ibkr" or (
+        payload.get("market_data_type") == 1
+    )
 
     def _opt(name: str) -> float | None:
         value = getattr(raw, name, None)
@@ -54,6 +58,7 @@ def _bar(raw: Any) -> BarSnapshot | None:
         sma_200=_opt("sma_200"),
         bid=_opt("bid"),
         ask=_opt("ask"),
+        gap_pct=_opt("gap_pct") if current_market_data else None,
     )
 
 
@@ -110,6 +115,7 @@ def entry_score(
         high=bar.high,
         low=bar.low,
         sma_20=bar.sma_20,
+        gap_pct=bar.gap_pct,
         minutes_to_close=minutes_to_close,
     )
     return ok, prob

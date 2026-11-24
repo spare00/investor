@@ -11,7 +11,7 @@ from zoneinfo import ZoneInfo
 from app.agents.briefs import mi_summary_for_downstream
 from app.agents.cio import CIOAgent
 from app.agents.devils_advocate import DevilsAdvocateAgent
-from app.agents.macro_strategist import MacroStrategistAgent
+from app.agents.macro_strategist import MacroStrategistAgent, benchmark_session_regime
 from app.agents.market_intelligence import MarketIntelligenceAgent
 from app.agents.quant_strategist import QuantStrategistAgent
 from app.agents.risk_manager import RiskManagerAgent
@@ -32,7 +32,7 @@ from app.schemas import (
     RiskManagerOutput,
 )
 from app.schemas.cio import CIODecision, CIOInput, SymbolActionPlan
-from app.schemas.common import RiskVerdict, SymbolAction, TraceMetadata
+from app.schemas.common import MarketRegime, RiskVerdict, SymbolAction, TraceMetadata
 from app.schemas.devils_advocate import DevilsAdvocateInput, ProposedThesis
 from app.schemas.macro_strategist import MacroSnapshotInput, MacroStrategistInput
 from app.schemas.market_intelligence import MarketIntelligenceInput, NewsItemInput
@@ -262,14 +262,16 @@ class AgentPipeline:
     ) -> AnalysisBundle:
         wf = workflow_id or collection.workflow_id or uuid4()
         as_of = collection.collected_at
-        from app.services.market_hours import minutes_to_close as minutes_to_close_fn
-
-        minutes_to_close = minutes_to_close_fn(as_of)
         active_book = book or build_venue_book_context(
             self.settings,
             venue=venue,
             allowlist=entry_universe,
         )
+        from app.market.calendar import MarketCalendarService
+
+        market = MarketCalendarService(self.settings, venue=active_book.venue)
+        status = market.get_market_status(as_of)
+        minutes_to_close = status.minutes_to_close if status.minutes_to_open is None else None
         if entry_universe is not None:
             entry_list = list(entry_universe)
         else:
@@ -442,7 +444,12 @@ class AgentPipeline:
                     bid=m.bid,
                     ask=m.ask,
                     premarket_change_pct=m.premarket_change_pct,
-                    gap_pct=m.gap_pct,
+                    gap_pct=(
+                        m.gap_pct
+                        if m.provider != "ibkr"
+                        or (m.raw_payload or {}).get("market_data_type") == 1
+                        else None
+                    ),
                     session_history=history,
                 )
             )
@@ -473,6 +480,7 @@ class AgentPipeline:
 
         quant_in = QuantStrategistInput(
             as_of=as_of,
+            minutes_to_close=minutes_to_close,
             index_bars=index_bars,
             symbol_bars=symbol_bars,
             vix=vix,
@@ -482,7 +490,42 @@ class AgentPipeline:
             trace=_trace(),
         )
 
-        if self.settings.llm_is_local():
+        # The fixture is useful for exercising schemas, never for declaring a live-tape regime.
+        if (
+            collection.macro is not None
+            and collection.macro.provider in {"fixture", "stub"}
+            and any(quote.provider == "ibkr" for quote in collection.markets)
+        ):
+            benchmarks = ("SPY", "QQQ") if active_book.venue == "US" else (active_book.benchmark,)
+            moves = {
+                bar.symbol: 100 * (bar.last / bar.open * (1 + bar.gap_pct / 100) - 1)
+                for bar in index_bars
+                if bar.symbol in benchmarks and bar.open and bar.gap_pct is not None
+            }
+            regime = benchmark_session_regime(moves, benchmarks=benchmarks)
+            observed = all(symbol in moves for symbol in benchmarks)
+            note = (
+                ", ".join(f"{symbol} {moves[symbol]:+.2f}%" for symbol in benchmarks)
+                if observed
+                else "Current-session benchmark moves unavailable"
+            )
+            macro_out = MacroStrategistOutput(
+                timestamp=as_of,
+                market_regime=regime,
+                confidence=0.65 if observed else 0.4,
+                data_quality_score=0.8 if observed else 0.4,
+                bullish_factors=[note] if regime == MarketRegime.RISK_ON else [],
+                bearish_factors=[note] if regime == MarketRegime.RISK_OFF else [],
+                conflicts=[f"Fixture macro excluded from regime. {note}"],
+                trace=_trace().model_copy(
+                    update={
+                        "model_name": "benchmark-session-rules",
+                        "source_names": list(benchmarks) if observed else [],
+                    }
+                ),
+            )
+            quant_out = await self.quant.run(quant_in)
+        elif self.settings.llm_is_local():
             # One on-box model: overlapping chat completions just queue and timeout.
             macro_out = await self.macro.run(macro_in)
             quant_out = await self.quant.run(quant_in)
@@ -491,6 +534,18 @@ class AgentPipeline:
                 self.macro.run(macro_in),
                 self.quant.run(quant_in),
             )
+
+        bars_by_symbol = {bar.symbol.upper(): bar for bar in symbol_bars}
+        for view in quant_out.symbol_views:
+            bar = bars_by_symbol.get(view.symbol.upper())
+            if bar is not None and bar.gap_pct is not None:
+                view.session_open = bar.open
+                view.session_gap_pct = bar.gap_pct
+                view.session_last = bar.last
+                view.support = bar.low
+                view.resistance = bar.high
+            else:
+                view.session_open = view.session_gap_pct = view.session_last = None
 
         await _emit(
             funnel.stage_counts(
@@ -613,6 +668,7 @@ class AgentPipeline:
         cio_out = await self.cio.run(
             CIOInput(
                 as_of=as_of,
+                minutes_to_close=minutes_to_close,
                 market_intelligence=mi_out,
                 macro=macro_out,
                 quant=quant_out,
@@ -647,6 +703,7 @@ class AgentPipeline:
             quant_out,
             watch_ctx,
             positions=held_pos,
+            minutes_to_close=minutes_to_close,
         )
         cio_out = enrich_cio_entry_stops(
             cio_out,

@@ -2,13 +2,31 @@
 
 from __future__ import annotations
 
+import re
 from datetime import UTC, datetime, timedelta
+from hashlib import sha256
+
+import httpx
 
 from app.collectors.base import NewsProvider, RawNewsItem
-from app.core.config import get_settings
+from app.core.config import Settings, get_settings
 from app.core.logging import get_logger
 
 logger = get_logger(__name__)
+
+_COMPANY_NAMES = {
+    "AAPL": "Apple",
+    "AMD": "Advanced Micro Devices",
+    "AMZN": "Amazon",
+    "AVGO": "Broadcom",
+    "GOOGL": "Alphabet",
+    "META": "Meta Platforms",
+    "MSFT": "Microsoft",
+    "NVDA": "Nvidia",
+    "ORCL": "Oracle",
+    "PLTR": "Palantir",
+    "TSLA": "Tesla",
+}
 
 
 class StubNewsProvider:
@@ -91,18 +109,13 @@ class StubNewsProvider:
 
 
 class NewsAPIProvider:
-    """
-    NewsAPI.org adapter scaffold.
-
-    Requires NEWS_API_KEY. Fail-closed: returns empty list and logs on error
-    rather than inventing headlines.
-    """
+    """Recent English-language symbol news from NewsAPI."""
 
     name = "newsapi"
 
-    def __init__(self, api_key: str | None = None) -> None:
-        settings = get_settings()
-        secret = settings.news_api_key
+    def __init__(self, api_key: str | None = None, *, settings: Settings | None = None) -> None:
+        self.settings = settings or get_settings()
+        secret = self.settings.news_api_key
         self.api_key = api_key or (secret.get_secret_value() if secret else None)
 
     async def fetch_news(
@@ -113,19 +126,104 @@ class NewsAPIProvider:
         limit: int = 50,
     ) -> list[RawNewsItem]:
         if not self.api_key:
-            logger.warning("newsapi_missing_key", action="fail_closed_empty")
+            raise RuntimeError("newsapi_missing_key")
+        tickers = [
+            symbol
+            for symbol in dict.fromkeys(symbols or [])
+            if re.fullmatch(r"[A-Z][A-Z0-9.\-]{1,11}", symbol)
+        ]
+        parts: list[str] = []
+        for symbol in tickers:
+            names = [_COMPANY_NAMES[symbol], symbol] if symbol in _COMPANY_NAMES else [symbol]
+            part = " OR ".join(f'"{name}"' for name in names)
+            if len(" OR ".join([*parts, part])) > 500:
+                break
+            parts.append(part)
+        if not parts or limit <= 0:
             return []
-        # Real HTTP wiring lands when keys are available; keep fail-closed.
-        logger.warning(
-            "newsapi_not_wired",
-            message="HTTP client deferred; use stub or inject provider in tests",
-        )
-        return []
+        now = datetime.now(UTC)
+        cutoff = since or (now - timedelta(hours=12))
+        if cutoff.tzinfo is None:
+            cutoff = cutoff.replace(tzinfo=UTC)
+        async with httpx.AsyncClient(
+            timeout=self.settings.provider_request_timeout_seconds
+        ) as client:
+            response = await client.get(
+                "https://newsapi.org/v2/everything",
+                headers={"X-Api-Key": self.api_key},
+                params={
+                    "q": " OR ".join(parts),
+                    "searchIn": "title,description",
+                    "from": cutoff.astimezone(UTC).isoformat(),
+                    "language": "en",
+                    "sortBy": "publishedAt",
+                    "pageSize": min(limit, 100),
+                },
+            )
+        if response.is_error:
+            raise RuntimeError(f"newsapi_http_{response.status_code}")
+        payload = response.json()
+        if not isinstance(payload, dict) or payload.get("status") != "ok":
+            raise RuntimeError("newsapi_invalid_response")
+        items = []
+        for article in payload.get("articles") or []:
+            if not isinstance(article, dict):
+                continue
+            headline = str(article.get("title") or "").strip()
+            url = str(article.get("url") or "")
+            source = article.get("source")
+            if (
+                not headline
+                or not url.startswith(("https://", "http://"))
+                or not isinstance(source, dict)
+            ):
+                continue
+            try:
+                published = datetime.fromisoformat(str(article.get("publishedAt") or ""))
+            except ValueError:
+                continue
+            if published.tzinfo is None or not cutoff <= published <= now:
+                continue
+            description = str(article.get("description") or "")
+            content = f"{headline} {description}"
+            matched = [
+                symbol
+                for symbol in tickers
+                if re.search(rf"\b{re.escape(symbol)}\b", content)
+                or (
+                    symbol in _COMPANY_NAMES
+                    and re.search(rf"\b{re.escape(_COMPANY_NAMES[symbol])}\b", content, re.I)
+                )
+            ]
+            if not matched:
+                continue
+            leadership = bool(
+                re.search(
+                    r"\b(?:CEO|chief executive)\b.*\b(?:reinstat\w*|return\w*|resign\w*|appoint\w*)\b"
+                    r"|\b(?:reinstat\w*|return\w*|resign\w*|appoint\w*)\b.*\b(?:CEO|chief executive)\b",
+                    headline,
+                    re.I,
+                )
+            )
+            items.append(
+                RawNewsItem(
+                    headline=headline[:500],
+                    source=str(source.get("name") or "NewsAPI")[:100],
+                    published_at=published,
+                    provider=self.name,
+                    external_id=sha256(url.encode()).hexdigest(),
+                    url=url,
+                    symbols=matched,
+                    category="leadership" if leadership else "corporate",
+                    raw_payload={"importance": "high"} if leadership else {},
+                )
+            )
+        return items[:limit]
 
 
-def get_news_provider(name: str | None = None) -> NewsProvider:
-    settings = get_settings()
+def get_news_provider(name: str | None = None, *, settings: Settings | None = None) -> NewsProvider:
+    settings = settings or get_settings()
     provider_name = (name or settings.news_provider).lower()
     if provider_name == "newsapi":
-        return NewsAPIProvider()
+        return NewsAPIProvider(settings=settings)
     return StubNewsProvider()

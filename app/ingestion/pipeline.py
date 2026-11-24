@@ -124,6 +124,7 @@ class DataCollectionPipeline:
         collection_type: str,
         *,
         symbols: list[str] | None = None,
+        news_symbols: list[str] | None = None,
         workflow_id: UUID | None = None,
         cutoff: datetime | None = None,
         venue: str | None = None,
@@ -188,7 +189,7 @@ class DataCollectionPipeline:
 
             news_p = FixtureNewsProvider()
         news_raw, meta_n = await news_p.fetch_news(
-            symbols=universe, limit=50, settings=self.settings
+            symbols=news_symbols or universe, limit=50, settings=self.settings
         )
         metas.append(meta_n.to_dict())
         news, clusters = cluster_news(news_raw)
@@ -458,6 +459,7 @@ class DataCollectionPipeline:
                 category=n.categories[0] if n.categories else None,
                 raw_payload={
                     "canonical_id": str(n.id),
+                    "importance": n.importance,
                     "provenance": n.provenance.model_dump(mode="json") if n.provenance else {},
                 },
             )
@@ -467,19 +469,32 @@ class DataCollectionPipeline:
         bar_by_sym = {b.symbol: b for b in bars}
         for q in quotes:
             b = bar_by_sym.get(q.symbol)
+            provider = q.provenance.provider_name if q.provenance else "fixture"
             raw = RawMarketQuote(
                 symbol=q.symbol,
                 as_of=q.as_of,
-                provider=q.provenance.provider_name if q.provenance else "fixture",
+                provider=provider,
                 last=q.last,
-                open=b.open if b else q.last,
-                high=b.high if b else q.last,
-                low=b.low if b else q.last,
-                volume=b.volume if b else None,
+                open=b.open if b else q.last if provider != "ibkr" else None,
+                high=b.high if b else q.last if provider != "ibkr" else None,
+                low=b.low if b else q.last if provider != "ibkr" else None,
+                volume=b.volume if b and b.volume > 0 else None,
                 bid=q.bid,
                 ask=q.ask,
-                gap_pct=None,
-                raw_payload={"canonical_id": str(q.id)},
+                premarket_change_pct=(
+                    100 * (q.last / q.previous_close - 1)
+                    if q.session == "premarket" and q.previous_close
+                    else None
+                ),
+                gap_pct=(
+                    100 * (b.open / q.previous_close - 1)
+                    if q.session == "regular" and b and q.previous_close
+                    else None
+                ),
+                raw_payload={
+                    "canonical_id": str(q.id),
+                    "market_data_type": 1 if q.session in {"regular", "premarket"} else None,
+                },
             )
             markets.append(normalize_market_quote(raw, now=now))
 

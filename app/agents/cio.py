@@ -91,9 +91,14 @@ def quant_entry_plans(
         if book is None:
             continue
         from app.universe.accumulation import view_has_accumulation
+        from app.universe.book_strategy import confirmed_selloff_recovery
 
         acc = view_has_accumulation(view)
-        if view.trend_state == TrendState.SIDEWAYS and not acc:
+        tape = tape_from_view(view)
+        recovery = hz == "short" and confirmed_selloff_recovery(
+            **tape, minutes_to_close=minutes_to_close
+        )
+        if view.trend_state == TrendState.SIDEWAYS and not (acc or recovery):
             continue
         if not should_propose_entry(
             horizon=hz,
@@ -106,7 +111,7 @@ def quant_entry_plans(
             regime=regime,
             minutes_to_close=minutes_to_close,
             accumulation=acc,
-            **tape_from_view(view),
+            **tape,
         ):
             continue
         if view.entry_zone is None or view.stop_or_invalidation is None:
@@ -332,6 +337,7 @@ class CIOAgent(BaseAgent[CIOInput, CIODecision]):
 
     def fallback_output(self, payload: CIOInput, *, reason: str) -> CIODecision:
         from app.universe.book_strategy import (
+            confirmed_selloff_recovery,
             exit_action,
             horizon_for_symbol,
             playbook_for,
@@ -397,6 +403,10 @@ class CIOAgent(BaseAgent[CIOInput, CIODecision]):
                     last=last,
                     entry=entry,
                     held_seconds=position_age_seconds(pos),
+                    reversal_confirmed=hz == "short"
+                    and confirmed_selloff_recovery(
+                        **tape_from_view(view), minutes_to_close=payload.minutes_to_close
+                    ),
                 )
                 action = symbol_action_for_exit(decision)
                 if action == SymbolAction.SELL:

@@ -91,6 +91,22 @@ curl -s localhost:8000/dashboard/summary | jq '{workflow:.market_status.workflow
 
 Overview shows reeval budget (`reeval used/max`), planned interval, session job plan, paused hygiene names, force-close arming, latest recovery, and active operational alerts.
 
+### U.S. opening and late-session setups
+
+Local U.S. analysis is scheduled one minute after the regular open. A verified
+premarket move of at least 3% or fresh material company news can trigger the
+existing preopen reanalysis path. Configure `ENABLE_NEWS_COLLECTION=true`,
+`NEWS_PROVIDER=newsapi`, and a `NEWS_API_KEY` on a plan that delivers current
+articles to enable the news leg.
+
+The intraday playbooks require a pullback and recovery through the open for
+large opening gaps. The short playbook can consider a confirmed selloff recovery
+between 90 and 30 minutes before the close. These entries use limit orders and
+cap the initial target at 2% of portfolio equity. The strategies use the
+symbol's assigned sleeve and require current IBKR session data for these gap
+and recovery classifications. Audit tags `opening_gap_reclaim` and
+`selloff_recovery` identify their results in the entry expectancy report.
+
 ## Daily observe (paper)
 
 ```bash

@@ -16,6 +16,7 @@ from app.schemas.common import (
     PortfolioAction,
     RiskVerdict,
     SymbolAction,
+    TimeHorizon,
     TrendState,
     VolatilityState,
 )
@@ -103,6 +104,124 @@ def test_filter_keeps_hold_books() -> None:
         "medium",
         "day",
     ]
+
+
+@pytest.mark.parametrize(
+    ("last", "open_price", "high", "low", "gap", "minutes", "expected"),
+    [
+        (96.5, 95.0, 97.0, 92.0, -5.0, 45, True),
+        (125.53, 143.52, 143.73, 124.50, -1.7, 45, False),
+        (96.5, 95.0, 97.0, 92.0, None, 45, False),
+        (96.5, 95.0, 97.0, 92.0, -5.0, 30, False),
+        (96.5, 95.0, 97.0, 92.0, -5.0, 120, False),
+    ],
+)
+def test_short_recovery_requires_a_late_reclaim(
+    last, open_price, high, low, gap, minutes, expected
+):
+    allowed, reason = structure_allows_entry(
+        horizon="short",
+        trend=TrendState.DOWN,
+        momentum=MomentumState.DECELERATING,
+        liquidity=LiquidityState.NORMAL,
+        volatility=VolatilityState.NORMAL,
+        rsi=36,
+        last=last,
+        open_=open_price,
+        high=high,
+        low=low,
+        gap_pct=gap,
+        minutes_to_close=minutes,
+    )
+    assert allowed is expected
+    assert (reason == "selloff_recovery") is expected
+
+
+@pytest.mark.parametrize(
+    ("last", "low", "has_entry"),
+    [(167.04, 167.04, False), (157.0, 156.93, False), (167.5, 156.93, True)],
+)
+def test_quant_requires_pullback_and_open_reclaim_on_large_gap(last, low, has_entry):
+    view = (
+        QuantStrategistAgent()
+        .fallback_output(
+            QuantStrategistInput(
+                as_of=NOW,
+                minutes_to_close=350,
+                symbol_bars=[
+                    BarSnapshot(
+                        symbol="NVDA",
+                        last=last,
+                        open=167.04,
+                        high=171.50,
+                        low=low,
+                        gap_pct=100 * (167.04 / 125.53 - 1),
+                    )
+                ],
+                watchlist=[{"symbol": "NVDA", "horizon": "scalp"}],
+            ),
+            reason="local_python_owns",
+        )
+        .symbol_views[0]
+    )
+    assert (view.entry_zone is not None) is has_entry
+
+
+def test_confirmed_recovery_reaches_cio_and_keeps_exposure_small():
+    from app.agents.cio import ensure_cio_takes_setups
+    from app.universe.book_strategy import drop_blocked_entries
+
+    watch = [{"symbol": "NVDA", "horizon": "short"}]
+    quant = QuantStrategistAgent().fallback_output(
+        QuantStrategistInput(
+            as_of=NOW,
+            minutes_to_close=45,
+            watchlist=watch,
+            symbol_bars=[
+                BarSnapshot(symbol="NVDA", last=96.5, open=95, high=97, low=92, gap_pct=-5)
+            ],
+        ),
+        reason="local_python_owns",
+    )
+    assert quant.symbol_views[0].entry_timing == "selloff_recovery"
+    agent = CIOAgent()
+    decision = agent.fallback_output(
+        _cio_payload(quant, allowlist=["NVDA"], watchlist=watch), reason="test"
+    )
+    planned = ensure_cio_takes_setups(
+        decision,
+        quant=quant,
+        watchlist=watch,
+        positions=[],
+        allowlist=["NVDA"],
+        risk_ok=True,
+        regime=MarketRegime.NEUTRAL,
+        max_position_pct=10,
+        enabled=True,
+        minutes_to_close=45,
+    )
+    checked = drop_blocked_entries(
+        planned, quant, watch, regime=MarketRegime.NEUTRAL, minutes_to_close=45
+    )
+    assert len(checked.symbol_actions) == 1
+    assert checked.symbol_actions[0].target_position_pct == 2.0
+    assert checked.symbol_actions[0].entry_timing == "selloff_recovery"
+    assert checked.symbol_actions[0].time_horizon == TimeHorizon.SWING
+
+
+def test_tape_regime_does_not_treat_friday_selloff_as_risk_on():
+    from app.agents.macro_strategist import benchmark_session_regime
+
+    benchmarks = ("SPY", "QQQ")
+    assert (
+        benchmark_session_regime({"SPY": -3.64, "QQQ": -5.67}, benchmarks=benchmarks)
+        == MarketRegime.RISK_OFF
+    )
+    assert (
+        benchmark_session_regime({"SPY": 4.81, "QQQ": 7.02}, benchmarks=benchmarks)
+        == MarketRegime.RISK_ON
+    )
+    assert benchmark_session_regime({"QQQ": 7.02}, benchmarks=benchmarks) == MarketRegime.NEUTRAL
 
 
 def test_index_defaults_to_the_medium_sleeve() -> None:

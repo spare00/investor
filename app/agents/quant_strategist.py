@@ -131,6 +131,8 @@ def enrich_bar_indicators(bar: BarSnapshot) -> BarSnapshot:
 def _trend(bar: BarSnapshot, horizon: str = "short") -> TrendState:
     hz = str(horizon or "short").lower()
     if hz == "scalp":
+        if bar.gap_pct is not None and abs(bar.gap_pct) >= 4.0 and bar.open and bar.last:
+            return TrendState.UP if bar.last >= bar.open else TrendState.DOWN
         if bar.sma_20 and bar.last:
             if bar.last > bar.sma_20:
                 return TrendState.UP
@@ -284,9 +286,9 @@ class QuantStrategistAgent(BaseAgent[QuantStrategistInput, QuantStrategistOutput
         by_pol = policy_by_symbol(payload.watchlist)
         bars = payload.symbol_bars or payload.index_bars
         views: list[SymbolQuantView] = []
-        minutes_to_close = (
-            minutes_to_close_fn(payload.as_of) if getattr(payload, "as_of", None) else None
-        )
+        minutes_to_close = payload.minutes_to_close
+        if "minutes_to_close" not in payload.model_fields_set:
+            minutes_to_close = minutes_to_close_fn(payload.as_of)
         for raw in bars:
             bar = enrich_bar_indicators(raw)
             horizon = horizon_for_symbol(bar.symbol, payload.watchlist)
@@ -342,6 +344,7 @@ class QuantStrategistAgent(BaseAgent[QuantStrategistInput, QuantStrategistOutput
                 high=bar.high,
                 low=bar.low,
                 sma_20=bar.sma_20,
+                gap_pct=bar.gap_pct,
                 minutes_to_close=minutes_to_close,
                 accumulation=acc,
             )
@@ -355,6 +358,7 @@ class QuantStrategistAgent(BaseAgent[QuantStrategistInput, QuantStrategistOutput
                     "short_oversold_bounce",
                     "too_close_to_flatten",
                     "sideways_stand_down",
+                    "opening_gap_without_reclaim",
                 }
                 or why.startswith("liquidity_")
                 or why.startswith("rsi_extreme")
@@ -366,6 +370,10 @@ class QuantStrategistAgent(BaseAgent[QuantStrategistInput, QuantStrategistOutput
                     max=round(bar.last * (1 + zone_pct), 4),
                 )
             notes = ["python-indicators" if reason == "local_python_owns" else "fallback-rules"]
+            if why == "selloff_recovery":
+                _timing = why
+                book_notes = [note for note in book_notes if not note.startswith("timing=")]
+                book_notes.append(f"timing={why}")
             notes.extend(book_notes)
             notes.append(f"structure={why}")
             if acc:
@@ -381,6 +389,9 @@ class QuantStrategistAgent(BaseAgent[QuantStrategistInput, QuantStrategistOutput
                     liquidity_state=liq,
                     support=bar.low,
                     resistance=bar.high,
+                    session_open=bar.open,
+                    session_gap_pct=bar.gap_pct,
+                    session_last=bar.last if bar.gap_pct is not None else None,
                     entry_zone=entry_zone,
                     stop_or_invalidation=stop,
                     upside_scenario=Scenario(

@@ -263,6 +263,15 @@ class DailyWorkflowService:
                 holdings=holdings, venue=self.venue.value
             )
             entry_universe = await univ.entry_universe(venue=self.venue.value)
+            candidates = (run.metadata_json or {}).get("preopen_candidates") or []
+            collect_symbols = sorted(
+                set(collect_symbols)
+                | {
+                    candidate["symbol"]
+                    for candidate in candidates
+                    if candidate["symbol"] in entry_universe
+                }
+            )
             hz_map = await univ.horizon_by_symbol()
             status = self.calendar.get_market_status(now)
             book = build_venue_book_context(
@@ -281,6 +290,7 @@ class DailyWorkflowService:
                 "PREMARKET",
                 workflow_id=run.id,
                 symbols=collect_symbols,
+                news_symbols=sorted(entry_universe),
                 venue=self.venue.value,
             )
             collection = data.legacy_bundle
@@ -288,7 +298,10 @@ class DailyWorkflowService:
                 collection = await DataCollectionService(
                     self.session, settings=self.settings, persist=True
                 ).collect_premarket(
-                    workflow_id=run.id, symbols=collect_symbols, venue=self.venue.value
+                    workflow_id=run.id,
+                    symbols=collect_symbols,
+                    news_symbols=sorted(entry_universe),
+                    venue=self.venue.value,
                 )
             if data.fail_closed:
                 meta = dict(run.metadata_json or {})
@@ -440,6 +453,8 @@ class DailyWorkflowService:
                     "revalidation": report.to_dict(),
                     "note": "entered_intraday_after_reanalysis_limit",
                 }
+            if candidates := report.details.get("premarket_candidates"):
+                run.metadata_json = {**(run.metadata_json or {}), "preopen_candidates": candidates}
             await self._set_state(
                 run,
                 DailyWorkflowState.PREMARKET_ANALYSIS,
@@ -2031,11 +2046,17 @@ class DailyWorkflowService:
             except ValueError:
                 continue
 
-        cursor = open_t + timedelta(minutes=interval_min)
+        interval = timedelta(minutes=interval_min)
+        first = open_t + (
+            timedelta(minutes=1) if self.venue.value == "US" and cfg.llm_is_local() else interval
+        )
+        cursor = first
         if not_before is not None:
             nb = not_before if not_before.tzinfo else not_before.replace(tzinfo=UTC)
-            while cursor < nb:
-                cursor += timedelta(minutes=interval_min)
+            if cursor < nb:
+                cursor = open_t + 2 * interval
+                while cursor < nb:
+                    cursor += interval
 
         idx = max_idx + 1
         created = 0
@@ -2060,7 +2081,7 @@ class DailyWorkflowService:
                 )
                 created += 1
             idx += 1
-            cursor += timedelta(minutes=interval_min)
+            cursor = open_t + 2 * interval if cursor == first else cursor + interval
         force_mins = max(1, int(cfg.force_close_before_market_close_minutes or 15))
         force_at = close_t - timedelta(minutes=min(5, force_mins))
         if open_t < force_at < close_t:

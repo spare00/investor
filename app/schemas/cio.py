@@ -56,6 +56,7 @@ class SymbolActionPlan(StrictModel):
 
 class CIOInput(StrictModel):
     as_of: datetime
+    minutes_to_close: float | None = None
     market_intelligence: MarketIntelligenceOutput
     macro: MacroStrategistOutput
     quant: QuantStrategistOutput

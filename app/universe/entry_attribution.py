@@ -24,6 +24,8 @@ TIMING_TO_REASON: dict[str, str] = {
     "bounce": "oversold_bounce",
     "chase": "chase",
     "accumulation": "stealth_buy",
+    "selloff_recovery": "selloff_recovery",
+    "opening_gap_reclaim": "opening_gap_reclaim",
 }
 
 ENTRY_REASONS: tuple[str, ...] = (
@@ -32,6 +34,8 @@ ENTRY_REASONS: tuple[str, ...] = (
     "chase",
     "stealth_buy",
     "aggressive_injected",
+    "selloff_recovery",
+    "opening_gap_reclaim",
 )
 
 SOURCE_CIO = "cio"
@@ -102,6 +106,7 @@ def timing_from_view(view: Any) -> str | None:
     if trend is None or momentum is None:
         return None
     tape = tape_from_view(view)
+    tape.pop("gap_pct", None)
     return classify_timing(trend=trend, momentum=momentum, rsi=None, **tape)
 
 

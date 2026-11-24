@@ -3,11 +3,25 @@
 from __future__ import annotations
 
 from datetime import UTC, datetime
+from math import isfinite
 
 from app.agents.base import BaseAgent
 from app.agents.briefs import macro_brief
 from app.schemas.common import AgentName, MarketRegime, TraceMetadata
 from app.schemas.macro_strategist import MacroStrategistInput, MacroStrategistOutput
+
+
+def benchmark_session_regime(
+    moves_pct: dict[str, float], *, benchmarks: tuple[str, ...]
+) -> MarketRegime:
+    moves = [moves_pct.get(symbol) for symbol in benchmarks]
+    if not moves or any(move is None or not isfinite(move) for move in moves):
+        return MarketRegime.NEUTRAL
+    if all(move is not None and move >= 1.5 for move in moves):
+        return MarketRegime.RISK_ON
+    if all(move is not None and move <= -1.5 for move in moves):
+        return MarketRegime.RISK_OFF
+    return MarketRegime.NEUTRAL
 
 
 class MacroStrategistAgent(BaseAgent[MacroStrategistInput, MacroStrategistOutput]):

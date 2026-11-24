@@ -377,7 +377,7 @@ class UniverseService:
 
         The name list is ``None`` when the watch has no stored tape.
         """
-        from app.services.market_hours import minutes_to_close
+        from app.market.calendar import MarketCalendarService
         from app.universe.tape_focus import select_setup_symbols
 
         want, held_scoped, horizons, watch, bench = await self._watch_context(holdings, venue)
@@ -388,7 +388,8 @@ class UniverseService:
             regime = (await load_last_regime_context(self.session)).get("market_regime")
         except Exception:  # noqa: BLE001 — scoring must not depend on history tables
             regime = None
-        minutes = minutes_to_close(utc_now())
+        status = MarketCalendarService(self.settings, venue=want).get_market_status(utc_now())
+        minutes = status.minutes_to_close if status.minutes_to_open is None else None
         selected = select_setup_symbols(
             await self._latest_watch_bars(watch),
             horizon_by_symbol=horizons,
@@ -404,6 +405,7 @@ class UniverseService:
         *,
         holdings: list[str] | None = None,
         venue: str | None = None,
+        max_age_minutes: int | None = None,
     ) -> dict[str, Any]:
         """Fetch quotes for watch names whose last print is older than the scan age.
 
@@ -430,7 +432,7 @@ class UniverseService:
         from app.services.normalize import normalize_market_quote
         from app.storage.repositories import MarketSnapshotRepository
 
-        max_age = max(1, int(self.settings.universe_tape_max_age_minutes))
+        max_age = max(1, int(max_age_minutes or self.settings.universe_tape_max_age_minutes))
         since = utc_now() - timedelta(minutes=max_age)
         repo = MarketSnapshotRepository(self.session)
         fresh = await repo.recent_by_symbol(sorted(watch), since=since)
@@ -472,7 +474,18 @@ class UniverseService:
         place until quotes exist.
         """
         await self.ensure_seeded()
-        await self.ensure_watch_tape(holdings=holdings, venue=venue)
+        from app.market.calendar import MarketCalendarService
+
+        status = MarketCalendarService(self.settings, venue=venue).get_market_status(utc_now())
+        minutes_left = status.minutes_to_close
+        opening = (
+            status.session.regular_open is not None
+            and 0 <= (status.as_of - status.session.regular_open).total_seconds() < 15 * 60
+        )
+        late = minutes_left is not None and 30 < minutes_left <= 90
+        await self.ensure_watch_tape(
+            holdings=holdings, venue=venue, max_age_minutes=2 if opening or late else None
+        )
         selected, held_scoped, _bench, _want = await self._setup_names(
             holdings=holdings, venue=venue
         )

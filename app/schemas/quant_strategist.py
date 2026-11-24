@@ -55,6 +55,7 @@ class BarSnapshot(StrictModel):
 
 class QuantStrategistInput(StrictModel):
     as_of: datetime
+    minutes_to_close: float | None = None
     index_bars: list[BarSnapshot] = Field(default_factory=list)
     sector_etf_bars: list[BarSnapshot] = Field(default_factory=list)
     symbol_bars: list[BarSnapshot] = Field(default_factory=list)
@@ -81,6 +82,9 @@ class SymbolQuantView(StrictModel):
     liquidity_state: LiquidityState
     support: float | None = None
     resistance: float | None = None
+    session_open: float | None = None
+    session_gap_pct: float | None = None
+    session_last: float | None = None
     entry_zone: PriceZone | None = None
     stop_or_invalidation: float | None = None
     upside_scenario: Scenario | None = None

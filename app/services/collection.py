@@ -87,6 +87,7 @@ class DataCollectionService:
         self,
         *,
         symbols: list[str] | None = None,
+        news_symbols: list[str] | None = None,
         workflow_id: UUID | None = None,
         horizon_by_symbol: dict[str, str] | None = None,
         venue: str | None = None,
@@ -105,14 +106,23 @@ class DataCollectionService:
                 default_minutes=int(self.settings.intraday_news_lookback_minutes),
             )
             since = now - timedelta(minutes=lookback)
-            raw_news = await get_news_provider().fetch_news(
-                symbols=universe, limit=100, since=since
+            real_news = (
+                self.settings.enable_external_data
+                and self.settings.enable_news_collection
+                and self.settings.news_provider.lower() == "newsapi"
+            )
+            raw_news = (
+                await get_news_provider(settings=self.settings).fetch_news(
+                    symbols=news_symbols or universe, limit=100, since=since
+                )
+                if real_news or not self.settings.enable_external_data
+                else []
             )
             seen: set[str] = set()
             for raw in raw_news:
                 norm = normalize_news_item(raw, collected_at=now, now=now, seen_hashes=seen)
                 bundle.news.append(norm)
-                if self.persist and not norm.is_duplicate:
+                if (self.persist or real_news) and not norm.is_duplicate:
                     await self.news_repo.upsert_normalized(norm)
         except Exception as exc:  # noqa: BLE001 — record and fail closed
             msg = f"news_collection_failed: {exc}"

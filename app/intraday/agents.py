@@ -161,9 +161,10 @@ class IntradayAgentService:
             universe = await univ.collection_universe(holdings=held, venue=book)
 
             collection = await DataCollectionService(
-                self.session, persist=False, persist_markets=True
+                self.session, settings=self.settings, persist=False, persist_markets=True
             ).collect_premarket(
                 symbols=universe,
+                news_symbols=sorted(entry_universe),
                 workflow_id=run.id,
                 horizon_by_symbol=horizons,
                 venue=book,

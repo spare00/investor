@@ -13,6 +13,7 @@ from collections.abc import Iterable
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from enum import StrEnum
+from math import isfinite
 from typing import Any
 
 from app.core.costs import DEFAULT_ROUND_TRIP_COST_BPS
@@ -20,6 +21,7 @@ from app.schemas.common import (
     LiquidityState,
     MarketRegime,
     MomentumState,
+    OrderType,
     PortfolioAction,
     SymbolAction,
     TimeHorizon,
@@ -371,6 +373,33 @@ def _range_loc(last: float | None, high: float | None, low: float | None) -> flo
     return (last_f - low_f) / (high_f - low_f)
 
 
+def confirmed_selloff_recovery(
+    *,
+    last: float | None,
+    open_: float | None,
+    high: float | None,
+    low: float | None,
+    gap_pct: float | None,
+    minutes_to_close: float | None,
+) -> bool:
+    """Look for a late reclaim after a material drawdown from the prior close."""
+    if minutes_to_close is None or not 30 < minutes_to_close <= 90:
+        return False
+    if last is None or open_ is None or high is None or low is None or gap_pct is None:
+        return False
+    if not all(isfinite(value) for value in (last, open_, high, low, gap_pct)):
+        return False
+    if not 0 < low < open_ <= last <= high or gap_pct <= -100:
+        return False
+    previous_close = open_ / (1 + gap_pct / 100)
+    return (
+        low <= 0.96 * previous_close
+        and last <= 0.985 * previous_close
+        and last >= 1.015 * low
+        and last >= low + 0.60 * (high - low)
+    )
+
+
 def classify_timing(
     *,
     trend: TrendState,
@@ -482,19 +511,21 @@ def tape_from_view(view: Any) -> dict[str, float | None]:
             last = (float(zone.min) + float(zone.max)) / 2.0
         except (TypeError, ValueError, AttributeError):
             last = None
-    if isinstance(view, dict):
-        high, low = view.get("resistance"), view.get("support")
-    else:
-        high, low = getattr(view, "resistance", None), getattr(view, "support", None)
-    try:
-        high_f = float(high) if high is not None else None
-    except (TypeError, ValueError):
-        high_f = None
-    try:
-        low_f = float(low) if low is not None else None
-    except (TypeError, ValueError):
-        low_f = None
-    return {"last": last, "high": high_f, "low": low_f}
+
+    def value(key: str) -> float | None:
+        raw = view.get(key) if isinstance(view, dict) else getattr(view, key, None)
+        try:
+            return float(raw) if raw is not None else None
+        except (TypeError, ValueError):
+            return None
+
+    return {
+        "last": value("session_last") or last,
+        "high": value("resistance"),
+        "low": value("support"),
+        "open_": value("session_open"),
+        "gap_pct": value("session_gap_pct"),
+    }
 
 
 def structure_allows_entry(
@@ -512,6 +543,7 @@ def structure_allows_entry(
     high: float | None = None,
     low: float | None = None,
     sma_20: float | None = None,
+    gap_pct: float | None = None,
     minutes_to_close: float | None = None,
     accumulation: bool = False,
 ) -> tuple[bool, str]:
@@ -534,6 +566,25 @@ def structure_allows_entry(
             return False, f"rsi_extreme_{rsi:.0f}"
         if book.rsi_hard_min is not None and rsi < book.rsi_hard_min:
             return False, f"rsi_extreme_{rsi:.0f}"
+    if horizon == "short" and confirmed_selloff_recovery(
+        last=last,
+        open_=open_,
+        high=high,
+        low=low,
+        gap_pct=gap_pct,
+        minutes_to_close=minutes_to_close,
+    ):
+        return True, "selloff_recovery"
+    if horizon in {"scalp", "day"} and gap_pct is not None and abs(gap_pct) >= 4.0:
+        if (
+            last is None
+            or open_ is None
+            or high is None
+            or low is None
+            or not 0 < low <= open_ * 0.99 <= open_ <= last <= min(high, open_ * 1.025)
+            or last < low + 0.60 * (high - low)
+        ):
+            return False, "opening_gap_without_reclaim"
     if accumulation and horizon == "short":
         # Multi-day same-price follow. Single-bar bounce/knife/chase labels do not veto.
         return True, "ok"
@@ -643,6 +694,7 @@ def should_propose_entry(
     high: float | None = None,
     low: float | None = None,
     sma_20: float | None = None,
+    gap_pct: float | None = None,
     minutes_to_close: float | None = None,
     accumulation: bool = False,
 ) -> bool:
@@ -665,6 +717,7 @@ def should_propose_entry(
         high=high,
         low=low,
         sma_20=sma_20,
+        gap_pct=gap_pct,
         minutes_to_close=minutes_to_close,
         accumulation=accumulation,
     )
@@ -774,13 +827,14 @@ def exit_action(
     last: float | None = None,
     entry: float | None = None,
     held_seconds: float | None = None,
+    reversal_confirmed: bool = False,
 ) -> BookExit:
     book = playbook_for(horizon)
     if book is None:
         return BookExit.HOLD
     up = trend in {TrendState.UP, TrendState.STRONG_UP}
     down = trend in {TrendState.DOWN, TrendState.STRONG_DOWN}
-    if book.sell_if_downtrend and down:
+    if book.sell_if_downtrend and down and not (horizon == "short" and reversal_confirmed):
         # A downtrend "deceleration" is hope of a bounce, not a dip. Dump it.
         return BookExit.SELL
     if _is_hope_trade(horizon, last=last, entry=entry, held_seconds=held_seconds) and not up:
@@ -954,6 +1008,7 @@ def ensure_playbook_exits(
     watchlist: list[dict] | None,
     *,
     positions: Iterable[Any] | None = None,
+    minutes_to_close: float | None = None,
 ) -> Any:
     """Insert SELL when the book says dump — CIO HOLD cannot wait for a bounce."""
     if decision is None:
@@ -990,6 +1045,10 @@ def ensure_playbook_exits(
             last=last,
             entry=entry,
             held_seconds=position_age_seconds(pos),
+            reversal_confirmed=hz == "short"
+            and confirmed_selloff_recovery(
+                **tape_from_view(view), minutes_to_close=minutes_to_close
+            ),
         )
         want = symbol_action_for_exit(allowed)
         if want not in {SymbolAction.SELL, SymbolAction.REDUCE}:
@@ -1082,6 +1141,7 @@ def drop_blocked_entries(
                 continue
             updated.append(plan)
             continue
+        tape = tape_from_view(view)
         if not should_propose_entry(
             horizon=hz,
             probability=float(getattr(view, "probability_estimate", 0) or 0),
@@ -1093,7 +1153,7 @@ def drop_blocked_entries(
             regime=regime,
             minutes_to_close=minutes_to_close,
             accumulation=view_has_accumulation(view),
-            **tape_from_view(view),
+            **tape,
         ):
             changed = True
             if hz in {"scalp", "day"} and view.trend_state == TrendState.SIDEWAYS:
@@ -1105,6 +1165,24 @@ def drop_blocked_entries(
         if stop is None:
             changed = True
             continue
+        gap = tape["gap_pct"]
+        tactical = (
+            hz == "short" and confirmed_selloff_recovery(**tape, minutes_to_close=minutes_to_close)
+        ) or (hz in {"scalp", "day"} and gap is not None and abs(gap) >= 4.0)
+        if tactical:
+            if view.entry_zone is None or tape["last"] is None or stop >= tape["last"]:
+                changed = True
+                continue
+            plan = plan.model_copy(
+                update={
+                    "target_position_pct": min(plan.target_position_pct, 2.0),
+                    "order_type": OrderType.LIMIT,
+                    "entry_zone": view.entry_zone,
+                    "stop_loss": stop,
+                    "entry_timing": "selloff_recovery" if hz == "short" else "opening_gap_reclaim",
+                }
+            )
+            changed = True
         updated.append(plan)
     if not changed:
         return decision

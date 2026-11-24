@@ -126,6 +126,76 @@ async def test_prepare_trading_day_plans_jobs(session: AsyncSession) -> None:
 
 
 @pytest.mark.asyncio
+async def test_local_us_committee_observes_open_before_regular_cadence(
+    session: AsyncSession,
+) -> None:
+    cfg = Settings(llm_runtime="local", enable_scheduler=False)
+    service = DailyWorkflowService(session, settings=cfg, venue="US")
+    await service.prepare(session_date="2026-11-23")
+    jobs = await service.planned_jobs("2026-11-23")
+    first = next(job for job in jobs if job["job_key"] == "US:intraday_eval_0")
+    assert datetime.fromisoformat(first["planned_at"]) == datetime(2026, 11, 23, 14, 31, tzinfo=UTC)
+
+
+@pytest.mark.asyncio
+async def test_preopen_mover_triggers_new_analysis_before_open(session, monkeypatch):
+    from unittest.mock import AsyncMock
+
+    from app.collectors.base import RawMarketQuote
+    from app.collectors.market_data import IbkrMarketDataProvider
+    from app.universe.service import UniverseService
+    from app.workflow.revalidation import RevalidationService
+
+    now = datetime(2026, 11, 23, 14, 20, tzinfo=UTC)
+    cfg = Settings(
+        _env_file=None,
+        enable_external_data=True,
+        enable_market_data_collection=True,
+        enable_news_collection=False,
+        broker_provider="ibkr",
+    )
+    run = DailyWorkflowRun(
+        id=uuid4(),
+        session_date="2026-11-23",
+        calendar_name="XNYS",
+        current_state=DailyWorkflowState.PREOPEN_REVALIDATION.value,
+        revalidation_count=0,
+        metadata_json={"analysis_completed_at": (now - timedelta(minutes=5)).isoformat()},
+    )
+    session.add(run)
+    await session.flush()
+    monkeypatch.setattr(UniverseService, "entry_universe", AsyncMock(return_value={"NVDA", "AMD"}))
+    monkeypatch.setattr(
+        IbkrMarketDataProvider,
+        "fetch_quotes",
+        AsyncMock(
+            return_value=[
+                RawMarketQuote(
+                    "NVDA",
+                    now,
+                    "ibkr",
+                    160,
+                    premarket_change_pct=27,
+                    raw_payload={"market_data_type": 1},
+                ),
+                RawMarketQuote(
+                    "AMD",
+                    now,
+                    "ibkr",
+                    160,
+                    premarket_change_pct=8,
+                    raw_payload={"market_data_type": 3},
+                ),
+            ]
+        ),
+    )
+    service = RevalidationService(session, settings=cfg)
+    report = await service.revalidate(run, now=now)
+    assert report.result.value == "REANALYSIS_REQUIRED"
+    assert report.details["premarket_candidates"] == [{"symbol": "NVDA", "gap_pct": 27}]
+
+
+@pytest.mark.asyncio
 async def test_prepare_plans_dense_intraday_when_scalp_seeded(session: AsyncSession) -> None:
     """Seeded scalp + LLM budget → denser than legacy 30m fallback, not raw 2m flood."""
     from app.core.config import Settings

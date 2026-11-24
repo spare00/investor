@@ -185,6 +185,13 @@ class IbkrMarketDataAdapter:
         settings: Settings | None = None,
         venue: str | None = None,
     ) -> tuple[list[CanonicalQuote], ProviderRequestMeta]:
+        raw_list, meta = await self._fetch_raw_quotes(symbols, settings=settings, venue=venue)
+        now = datetime.now(UTC)
+        return [_raw_quote_to_canonical(raw, now, self.name) for raw in raw_list], meta
+
+    async def _fetch_raw_quotes(
+        self, symbols: list[str], *, settings: Settings | None, venue: str | None
+    ) -> tuple[list[RawMarketQuote], ProviderRequestMeta]:
         from app.collectors.market_data import IbkrMarketDataProvider
         from app.providers.base import ProviderStatus
 
@@ -217,10 +224,8 @@ class IbkrMarketDataAdapter:
                 await IbkrMarketDataProvider.disconnect()
             except Exception:  # noqa: BLE001
                 pass
-        now = datetime.now(UTC)
-        quotes = [_raw_quote_to_canonical(raw, now, self.name) for raw in (raw_list or [])]
         meta.raw_payload_reference = f"ibkr:quotes:{meta.request_id}"
-        return quotes, meta
+        return raw_list or [], meta
 
     async def fetch_daily_bars(
         self,
@@ -229,21 +234,24 @@ class IbkrMarketDataAdapter:
         settings: Settings | None = None,
         venue: str | None = None,
     ) -> tuple[list[CanonicalBar], ProviderRequestMeta]:
-        quotes, meta = await self.fetch_quotes(symbols, settings=settings, venue=venue)
+        quotes, meta = await self._fetch_raw_quotes(symbols, settings=settings, venue=venue)
+        now = datetime.now(UTC)
         bars: list[CanonicalBar] = []
-        for q in quotes:
+        for raw in quotes:
+            if raw.open is None or raw.high is None or raw.low is None:
+                continue
+            q = _raw_quote_to_canonical(raw, now, self.name)
             bars.append(
                 CanonicalBar(
                     as_of=q.as_of,
                     collected_at=q.collected_at,
                     symbol=q.symbol,
                     timeframe="1D",
-                    open=q.last,
-                    high=q.last,
-                    low=q.last,
+                    open=raw.open,
+                    high=raw.high,
+                    low=raw.low,
                     close=q.last,
-                    volume=0,
-                    vwap=q.last,
+                    volume=raw.volume or 0,
                     session="regular",
                     source_ids=[self.name],
                     provenance=q.provenance,
@@ -263,17 +271,23 @@ class IbkrMarketDataAdapter:
         now = datetime.now(UTC)
         out: list[CanonicalPremarketSnapshot] = []
         for q in quotes:
+            has_premarket_print = q.session == "premarket" and q.previous_close is not None
             out.append(
                 CanonicalPremarketSnapshot(
                     as_of=q.as_of,
                     collected_at=now,
                     symbol=q.symbol,
-                    availability=PremarketAvailability.AVAILABLE,
-                    premarket_last=q.last,
-                    premarket_open=q.last,
-                    premarket_high=q.last,
-                    premarket_low=q.last,
-                    gap_from_previous_close_pct=None,
+                    availability=(
+                        PremarketAvailability.AVAILABLE
+                        if has_premarket_print
+                        else PremarketAvailability.MISSING
+                    ),
+                    premarket_last=q.last if has_premarket_print else None,
+                    gap_from_previous_close_pct=(
+                        100 * (q.last / q.previous_close - 1)
+                        if has_premarket_print and q.previous_close
+                        else None
+                    ),
                     premarket_spread_bps=q.spread_bps,
                     provenance=q.provenance,
                     quality=q.quality,
@@ -349,6 +363,71 @@ class FixtureNewsProvider:
             fn=_call,
         )
         return result or [], meta
+
+
+class NewsApiNewsAdapter:
+    name = "newsapi"
+    version = "1.0.0"
+
+    async def fetch_news(
+        self,
+        *,
+        symbols: list[str] | None = None,
+        since: datetime | None = None,
+        limit: int = 50,
+        settings: Settings | None = None,
+    ) -> tuple[list[CanonicalNewsItem], ProviderRequestMeta]:
+        from app.collectors.news import NewsAPIProvider
+        from app.providers.base import ProviderStatus
+
+        cfg = settings or get_settings()
+        now = datetime.now(UTC)
+        if not (
+            cfg.enable_external_data
+            and cfg.enable_news_collection
+            and cfg.news_provider.lower() == self.name
+        ):
+            return [], ProviderRequestMeta(
+                provider_name=self.name,
+                provider_version=self.version,
+                request_id=str(uuid4()),
+                request_started_at=now,
+                request_completed_at=now,
+                status=ProviderStatus.DISABLED,
+            )
+        provider = NewsAPIProvider(settings=cfg)
+        raw, meta = await run_with_retry(
+            provider_name=self.name,
+            provider_version=self.version,
+            settings=cfg,
+            fn=lambda: provider.fetch_news(symbols=symbols, since=since, limit=limit),
+        )
+        items = []
+        for item in raw or []:
+            article_id = item.external_id or item.url or item.headline
+            items.append(
+                CanonicalNewsItem(
+                    as_of=item.published_at,
+                    collected_at=now,
+                    news_id=article_id,
+                    provider_article_id=item.external_id,
+                    headline=item.headline,
+                    source_name=item.source,
+                    source_url_reference=item.url,
+                    published_at=item.published_at,
+                    symbols=item.symbols,
+                    categories=[item.category] if item.category else [],
+                    importance=str(item.raw_payload.get("importance") or "normal"),
+                    provenance=Provenance(
+                        provider_name=self.name,
+                        provider_record_id=article_id,
+                        raw_payload_reference=f"newsapi:{article_id}",
+                        source_timestamp=item.published_at,
+                        collection_timestamp=now,
+                    ),
+                )
+            )
+        return items, meta
 
 
 # --- SEC ---
@@ -639,6 +718,18 @@ class FixtureMacroProvider:
 
 
 def _raw_quote_to_canonical(raw: RawMarketQuote, now: datetime, provider: str) -> CanonicalQuote:
+    if provider == "ibkr":
+        previous_close = raw.raw_payload.get("close")
+        session = (
+            "premarket"
+            if raw.premarket_change_pct is not None and raw.raw_payload.get("market_data_type") == 1
+            else "regular"
+            if raw.open is not None and raw.raw_payload.get("market_data_type") == 1
+            else None
+        )
+    else:
+        previous_close = raw.last / (1 + raw.gap_pct / 100) if raw.gap_pct else raw.last * 0.998
+        session = "fixture"
     return CanonicalQuote(
         as_of=raw.as_of if raw.as_of.tzinfo else raw.as_of.replace(tzinfo=UTC),
         collected_at=now,
@@ -646,10 +737,8 @@ def _raw_quote_to_canonical(raw: RawMarketQuote, now: datetime, provider: str) -
         last=raw.last,
         bid=raw.bid,
         ask=raw.ask,
-        previous_close=raw.last / (1 + (raw.gap_pct or 0) / 100.0)
-        if raw.gap_pct
-        else raw.last * 0.998,
-        session="fixture",
+        previous_close=previous_close,
+        session=session,
         spread_bps=spread_bps(raw.bid, raw.ask, raw.last),
         source_ids=[f"{provider}:{raw.symbol}"],
         provenance=Provenance(
@@ -682,7 +771,8 @@ def resolve_market_provider(settings: Settings | None = None) -> Any:
 
 
 def resolve_news_provider(settings: Settings | None = None) -> Any:
-    return FixtureNewsProvider()
+    cfg = settings or get_settings()
+    return NewsApiNewsAdapter() if cfg.enable_external_data else FixtureNewsProvider()
 
 
 def resolve_sec_provider(settings: Settings | None = None) -> Any:
