@@ -9,6 +9,7 @@ from zoneinfo import ZoneInfo
 
 import pytest
 import pytest_asyncio
+from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker, create_async_engine
 
 from app.core.config import Settings, clear_settings_cache, get_settings
@@ -193,6 +194,129 @@ async def test_preopen_mover_triggers_new_analysis_before_open(session, monkeypa
     report = await service.revalidate(run, now=now)
     assert report.result.value == "REANALYSIS_REQUIRED"
     assert report.details["premarket_candidates"] == [{"symbol": "NVDA", "gap_pct": 27}]
+
+
+@pytest.mark.asyncio
+async def test_selloff_watch_moves_from_friday_close_to_monday_open(session, monkeypatch):
+    from unittest.mock import AsyncMock
+
+    from app.agents.pipeline import AgentPipeline
+    from app.collectors.base import RawMarketQuote
+    from app.execution.position_manager import PositionManager
+    from app.ingestion.pipeline import DataCollectionPipeline
+    from app.models import MarketSnapshot, OrderIntent
+    from app.schemas.risk_manager import PortfolioStateInput
+    from app.services.collection import CollectionBundle, DataCollectionService
+    from app.services.normalize import normalize_market_quote
+    from app.universe.service import UniverseService
+
+    cfg = Settings(
+        _env_file=None,
+        universe_mode="static",
+        trade_allowlist=["NVDA", "AMD", "AAPL", "MSFT", "QQQ", "SPY"],
+        enable_external_data=True,
+        enable_market_data_collection=True,
+        enable_news_collection=False,
+        enable_intraday_agent_reanalysis=True,
+        enable_broker_orders=False,
+        enable_automated_execution=False,
+    )
+    service = DailyWorkflowService(session, settings=cfg, venue="US")
+    friday, monday = "2026-11-20", "2026-11-23"
+    cutoff = datetime(2026, 11, 20, 20, 30, tzinfo=UTC)
+    await service.prepare(session_date=friday)
+    row = await service.get_current(friday)
+    row.current_state = DailyWorkflowState.INTRADAY.value
+
+    for symbol, last, age, venue, data_type in [
+        ("NVDA", 86, 5, "US", 1),
+        ("NVDA", 60, 1, "AU", 1),
+        ("AMD", 90, 5, "US", 3),
+        ("AAPL", 88, 10, "US", 1),
+        ("AAPL", 98, 5, "US", 1),
+        ("MSFT", 90, -1, "US", 1),
+        ("QQQ", 90, 25, "US", 1),
+    ]:
+        session.add(
+            MarketSnapshot(
+                symbol=symbol,
+                as_of=cutoff - timedelta(minutes=age),
+                provider="ibkr",
+                last=last,
+                open=100,
+                gap_pct=0,
+                raw_payload={"venue": venue, "market_data_type": data_type},
+            )
+        )
+    await session.flush()
+
+    closed = await service.start_closing(session_date=friday, now=cutoff)
+    watch = closed["metadata"]["next_session_selloff_watch"]
+    assert [(item["symbol"], item["change_pct"]) for item in watch["candidates"]] == [
+        ("NVDA", -14.0)
+    ]
+    saturday = await service.prepare(session_date="2026-11-21")
+    assert "selloff_watch" not in saturday["metadata"]
+    prepared = await service.prepare(session_date=monday)
+    assert prepared["metadata"]["selloff_watch"] == watch
+    tuesday = await service.prepare(session_date="2026-11-24")
+    assert "selloff_watch" not in tuesday["metadata"]
+
+    monday_run = await service.get_current(monday)
+    now = datetime.now(UTC)
+    monday_run.market_open_at = now - timedelta(minutes=3)
+    portfolio = PortfolioStateInput(
+        as_of=now, equity=100_000, cash=100_000, cash_pct=100, gross_exposure_pct=0
+    )
+    monkeypatch.setattr(PositionManager, "portfolio_state_input", AsyncMock(return_value=portfolio))
+    monkeypatch.setattr(
+        PositionManager, "load_for_risk", AsyncMock(return_value=(portfolio, "test"))
+    )
+    monkeypatch.setattr(UniverseService, "build_session_focus", AsyncMock())
+    monkeypatch.setattr(UniverseService, "collection_universe", AsyncMock(return_value=["SPY"]))
+    premarket = AsyncMock(side_effect=RuntimeError("stop at the collection boundary"))
+    monkeypatch.setattr(DataCollectionPipeline, "collect", premarket)
+    with pytest.raises(RuntimeError, match="stop at the collection boundary"):
+        await service.run_analysis(session_date=monday, fake_llm=True)
+    assert premarket.await_args.kwargs["symbols"] == ["NVDA", "SPY"]
+
+    collect = AsyncMock(
+        return_value=CollectionBundle(
+            workflow_id=uuid4(),
+            collected_at=now,
+            markets=[
+                normalize_market_quote(
+                    RawMarketQuote(
+                        symbol, now, "ibkr", 100, open=99, raw_payload={"market_data_type": 1}
+                    )
+                )
+                for symbol in ("SPY", "NVDA")
+            ],
+        )
+    )
+    monkeypatch.setattr(DataCollectionService, "collect_premarket", collect)
+    analyze = AsyncMock(side_effect=RuntimeError("stop at the analysis boundary"))
+    monkeypatch.setattr(AgentPipeline, "run_from_collection", analyze)
+
+    await IntradayAgentService(session, settings=cfg).evaluate(venue="US", workflow_run=monday_run)
+    assert collect.await_args.kwargs["symbols"] == ["NVDA", "SPY"]
+    assert [quote.symbol for quote in analyze.await_args.args[0].markets] == ["NVDA", "SPY"]
+    watchlist = analyze.await_args.kwargs["watchlist_context"]
+    assert next(row for row in watchlist if row["symbol"] == "NVDA")["horizon"] == "scalp"
+
+    collect.return_value.markets[0].raw_payload["market_data_type"] = 3
+    await IntradayAgentService(session, settings=cfg).evaluate(
+        venue="US", workflow_run=monday_run, bypass_cooldown=True
+    )
+    assert collect.await_args.kwargs["symbols"] == ["NVDA", "SPY"]
+    assert [quote.symbol for quote in analyze.await_args.args[0].markets] == ["SPY"]
+
+    monday_run.market_open_at = now - timedelta(minutes=31)
+    await IntradayAgentService(session, settings=cfg).evaluate(
+        venue="US", workflow_run=monday_run, bypass_cooldown=True
+    )
+    assert collect.await_args.kwargs["symbols"] == ["SPY"]
+    assert (await session.execute(select(OrderIntent))).scalars().all() == []
 
 
 @pytest.mark.asyncio

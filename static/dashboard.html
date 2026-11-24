@@ -1207,6 +1207,7 @@
         <div id="universeOutcomes" style="margin-top:0.5rem"></div>
         <div id="universePaused" style="margin-top:0.5rem"></div>
         <div id="universeFocus" style="margin-top:0.5rem"></div>
+        <div id="selloffWatch" class="muted" style="margin-top:0.5rem"></div>
         <div id="universeRoster" class="universe-roster" style="margin-top:0.5rem"></div>
         <div class="muted" style="margin-top:0.45rem">Full roster + horizon book → Operations tab</div>
       </section>
@@ -3841,6 +3842,15 @@
         document.getElementById("riskMeta").textContent = `Daily PnL $${Number(p.daily_pnl).toFixed(2)}`;
       }
       renderUniverse(data.universe);
+      const usWorkflow = data.market_status?.workflows_by_venue?.US;
+      const watch = usWorkflow?.next_session_selloff_watch || usWorkflow?.selloff_watch;
+      const watchEl = document.getElementById("selloffWatch");
+      if (watchEl) {
+        const picks = watch?.candidates || [];
+        watchEl.textContent = picks.length
+          ? `US selloff watch (${watch.source_session}) · ${picks.map((pick) => `${pick.symbol} ${Number(pick.change_pct).toFixed(2)}%`).join(" · ")}`
+          : "";
+      }
       renderForceClose(data);
       renderSettlement(data);
       renderRecovery(data);

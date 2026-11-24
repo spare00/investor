@@ -364,6 +364,7 @@ class IbkrMarketDataProvider:
                         "exchange": getattr(t.contract, "primaryExchange", None)
                         or getattr(t.contract, "exchange", None),
                         "currency": getattr(t.contract, "currency", None),
+                        "venue": venue,
                         "last": last,
                         "market_data_type": getattr(t, "marketDataType", None),
                         "quote_time": t.time.isoformat() if getattr(t, "time", None) else None,

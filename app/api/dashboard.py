@@ -502,6 +502,8 @@ async def dashboard_summary(session: AsyncSession = Depends(get_db_session)) -> 
                 "last_force_close": meta.get("last_force_close"),
                 "last_monitor": meta.get("last_monitor"),
                 "last_news_ingest": meta.get("last_news_ingest"),
+                "selloff_watch": meta.get("selloff_watch"),
+                "next_session_selloff_watch": meta.get("next_session_selloff_watch"),
                 "postmarket_review": meta.get("postmarket_review"),
                 "postmarket_eval": meta.get("postmarket_eval"),
             }

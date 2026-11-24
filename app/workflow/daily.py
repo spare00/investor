@@ -25,6 +25,7 @@ from app.models import DailyWorkflowRun, ScheduledJobRecord, WorkflowStateTransi
 from app.observability.entry_funnel_store import persist_funnel_events
 from app.services.collection import DataCollectionService
 from app.services.llm import FakeLLMProvider, get_llm_client
+from app.universe.selloff_watch import capture_selloff_watch, selloff_watch_symbols
 from app.workflow.closing import ClosingPolicyEngine
 from app.workflow.lease import LeaseError, LeaseService
 from app.workflow.revalidation import RevalidationService
@@ -180,6 +181,15 @@ class DailyWorkflowService:
                 await self._plan_jobs(run, session)
                 return self._run_dict(run)
 
+            metadata = {"session": session.to_dict(), "venue": self.venue.value}
+            if self.venue.value == "US":
+                previous_day = self.calendar.get_previous_trading_day(day)
+                previous = await self.get_current(previous_day.isoformat())
+                if previous is not None:
+                    watch = (previous.metadata_json or {}).get("next_session_selloff_watch")
+                    if watch is not None:
+                        metadata["selloff_watch"] = watch
+
             run = DailyWorkflowRun(
                 id=uuid4(),
                 session_date=day.isoformat(),
@@ -191,7 +201,7 @@ class DailyWorkflowService:
                 market_open_at=session.regular_open,
                 market_close_at=session.regular_close,
                 early_close=session.is_early_close,
-                metadata_json={"session": session.to_dict(), "venue": self.venue.value},
+                metadata_json=metadata,
             )
             self.session.add(run)
             await self.session.flush()
@@ -263,9 +273,12 @@ class DailyWorkflowService:
                 holdings=holdings, venue=self.venue.value
             )
             entry_universe = await univ.entry_universe(venue=self.venue.value)
-            candidates = (run.metadata_json or {}).get("preopen_candidates") or []
+            meta = run.metadata_json or {}
+            candidates = meta.get("preopen_candidates") or []
+            selloff_watch = selloff_watch_symbols(meta, entry_universe)
             collect_symbols = sorted(
                 set(collect_symbols)
+                | set(selloff_watch)
                 | {
                     candidate["symbol"]
                     for candidate in candidates
@@ -1526,6 +1539,34 @@ class DailyWorkflowService:
         }
         meta = dict(run.metadata_json or {})
         meta["closing_decision"] = closing_payload
+        if (
+            self.venue.value == "US"
+            and self.settings.enable_external_data
+            and self.settings.enable_market_data_collection
+            and "next_session_selloff_watch" not in meta
+        ):
+            status = self.calendar.get_market_status(now)
+            minutes_left = status.minutes_to_close
+            watch_window = max(35, self.settings.closing_window_minutes_before_close + 5)
+            if (
+                now.astimezone(self.calendar.market_tz).date().isoformat() == run.session_date
+                and status.phase in {"REGULAR", "CLOSING_WINDOW", "FORCE_CLOSE_WINDOW"}
+                and minutes_left is not None
+                and 0 < minutes_left <= watch_window
+            ):
+                from app.universe.service import UniverseService
+
+                # Keep a failed observation from rolling back the existing closing workflow.
+                try:
+                    async with self.session.begin_nested():
+                        symbols = await UniverseService(
+                            self.session, settings=self.settings
+                        ).entry_universe(venue=self.venue.value)
+                        meta["next_session_selloff_watch"] = await capture_selloff_watch(
+                            self.session, symbols=symbols, session_date=run.session_date, cutoff=now
+                        )
+                except Exception:
+                    logger.exception("selloff_watch_capture_failed", session_date=run.session_date)
         meta["last_force_close"] = {
             "intent_ids": closing_payload.get("intent_ids") or [],
             "orders_submitted": int(closing_payload.get("orders_submitted") or 0),

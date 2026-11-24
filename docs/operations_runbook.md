@@ -99,6 +99,14 @@ existing preopen reanalysis path. Configure `ENABLE_NEWS_COLLECTION=true`,
 `NEWS_PROVIDER=newsapi`, and a `NEWS_API_KEY` on a plan that delivers current
 articles to enable the news leg.
 
+The U.S. selloff watch runs on prices alone. Near the end of a session it saves
+up to eight eligible symbols that are down 5% or more from the previous close,
+using recent regular-session IBKR prints. The next U.S. trading session includes
+them in premarket analysis and prioritizes them for fresh quotes in its first
+30 minutes. The watch expires at that session boundary. It assigns no orders
+or holding periods. The Universe panel shows the source date and observed
+declines.
+
 The intraday playbooks require a pullback and recovery through the open for
 large opening gaps. The short playbook can consider a confirmed selloff recovery
 between 90 and 30 minutes before the close. These entries use limit orders and

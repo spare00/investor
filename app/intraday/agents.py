@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from typing import Any
 from uuid import UUID, uuid4
 
@@ -12,6 +12,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.agents.pipeline import AgentPipeline
 from app.core.config import Settings, get_settings
 from app.core.logging import get_logger
+from app.core.timeutils import to_utc
 from app.execution.position_manager import PositionManager
 from app.execution.safety_controls import TradingControls, trading_controls
 from app.intraday.events import IntradayEventBus
@@ -22,6 +23,7 @@ from app.schemas.cio import CIODecision
 from app.schemas.common import PortfolioAction
 from app.services.collection import DataCollectionService
 from app.services.llm import FakeLLMProvider
+from app.universe.selloff_watch import OPENING_MINUTES, selloff_watch_symbols
 from app.universe.service import UniverseService
 
 logger = get_logger(__name__)
@@ -159,16 +161,41 @@ class IntradayAgentService:
             horizons = await univ.horizon_by_symbol()
             await univ.build_session_focus(holdings=held, venue=book, allow_rotation=False)
             universe = await univ.collection_universe(holdings=held, venue=book)
+            regular_open = getattr(workflow_run, "market_open_at", None)
+            opening_watch = []
+            if book == "US" and regular_open is not None:
+                minutes_after_open = datetime.now(UTC) - to_utc(regular_open)
+                if timedelta(0) <= minutes_after_open < timedelta(minutes=OPENING_MINUTES):
+                    opening_watch = selloff_watch_symbols(
+                        workflow_run.metadata_json or {}, set(entry_universe)
+                    )
 
             collection = await DataCollectionService(
                 self.session, settings=self.settings, persist=False, persist_markets=True
             ).collect_premarket(
-                symbols=universe,
+                symbols=list(dict.fromkeys([*opening_watch, *universe])),
                 news_symbols=sorted(entry_universe),
                 workflow_id=run.id,
                 horizon_by_symbol=horizons,
                 venue=book,
             )
+            if opening_watch:
+                ordinary = set(universe)
+                rank = {symbol: idx for idx, symbol in enumerate(opening_watch)}
+                collection.markets = sorted(
+                    (
+                        quote
+                        for quote in collection.markets
+                        if quote.symbol in ordinary
+                        or (
+                            quote.provider == "ibkr"
+                            and quote.open
+                            and to_utc(quote.as_of) >= to_utc(regular_open)
+                            and (quote.raw_payload or {}).get("market_data_type") == 1
+                        )
+                    ),
+                    key=lambda quote: rank.get(quote.symbol, len(rank)),
+                )
             llm = FakeLLMProvider({}) if fake_llm else None
             pipeline = (
                 AgentPipeline(settings=self.settings, llm=llm)
