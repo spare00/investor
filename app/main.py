@@ -161,6 +161,7 @@ async def health() -> dict[str, Any]:
     gateway = await probe_ibkr_gateway(settings, use_cache=True)
     return {
         "status": "ok",
+        "paper_short_support": settings.paper_short_support,
         "runtime_identity": getattr(app.state, "runtime_identity", None),
         "version": "0.12.0",
         "env": settings.app_env.value,

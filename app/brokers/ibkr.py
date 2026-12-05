@@ -400,6 +400,10 @@ class IbkrBroker:
 
     async def submit_order(self, request: OrderRequest) -> OrderResult:
         ib = await self._ensure_connected()
+        if request.paper_support_entry:
+            from app.execution.paper_support import verify_route
+
+            verify_route(self.settings, ib)
         contract = await self._qualify_stock(
             ib,
             request.symbol,
@@ -472,6 +476,11 @@ class IbkrBroker:
                 exchange=getattr(contract, "exchange", None),
             )
         order = self._build_order(request)
+        if request.paper_support_entry:
+            positions = await self._ib_wait(ib.reqPositionsAsync(), label="short_support_flat")
+            if any(p.contract.conId == contract.conId and p.position for p in positions):
+                raise BrokerError("short_support_existing_position")
+            order.account = verify_route(self.settings, ib)
         try:
             trade = ib.placeOrder(contract, order)
             result = await self._wait_trade(ib, trade)

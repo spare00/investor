@@ -502,6 +502,17 @@ class PositionMonitor:
         }
         if hz:
             exit_policy["horizon"] = hz
+        from app.execution.paper_support import TAG, filled_entry, paper_scope
+
+        support_order = None
+        if quantity > 0 and paper_scope(self.settings):
+            support_order = await filled_entry(
+                self.session, symbol.upper(), resolved_venue, quantity
+            )
+        if support_order is not None:
+            stop_price = support_order.stop_price
+            decision_id = support_order.decision_id
+            exit_policy.update(stop_loss=stop_price, initial_stop_strategy=TAG)
         row = PositionLifecycle(
             id=uuid4(),
             symbol=symbol.upper(),

@@ -34,6 +34,7 @@ class OrderRequest:
     time_in_force: str = "day"
     venue: str | None = None  # US | AU — IBKR contract routing hint
     con_id: int | None = None  # IBKR Contract ID when known (preferred over symbol qualify)
+    paper_support_entry: bool = False
 
 
 @dataclass(slots=True)

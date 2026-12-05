@@ -187,6 +187,11 @@ async def materialize_cio_decision(
             "prices_used": {},
         }
 
+    from app.execution.paper_support import TAG, prepare
+
+    decision, support_symbols = await prepare(
+        decision, risk_view, horizon_by_symbol, prices, cfg, notes
+    )
     seen_keys = await OrderManager(session, settings=cfg).seen_idempotency_keys()
     validation = ExecutionValidator(settings=cfg).validate(
         decision,
@@ -202,6 +207,10 @@ async def materialize_cio_decision(
         block_new_entries=block_new_entries,
     )
 
+    for validated in validation.intents:
+        if validated.side == "buy" and validated.symbol in support_symbols:
+            validated.attribution = {**(validated.attribution or {}), "initial_stop_strategy": TAG}
+
     intent_ids: list[str] = []
     if create_intents and validation.intents:
         try:
@@ -216,6 +225,9 @@ async def materialize_cio_decision(
                 block_new_entries=block_new_entries,
                 market_session_clear=market_session_clear,
             )
+            for intent in intents:
+                if intent.side == "buy" and intent.symbol in support_symbols:
+                    intent.metadata_json = {**intent.metadata_json, "initial_stop_strategy": TAG}
             intent_ids = [str(i.id) for i in intents]
             notes.append(f"order_intents_created={len(intents)}")
         except Exception as exc:  # noqa: BLE001

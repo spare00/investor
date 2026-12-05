@@ -310,6 +310,7 @@ class OrderManager:
                 decision_id=decision_id or UUID(intent.decision_id),
                 submitted_at=None,
                 raw_payload={
+                    **(intent.attribution or {}),
                     "thesis": intent.thesis,
                     "venue": intent.venue or resolve_venue(self.settings).value,
                     "con_id": intent.con_id,
@@ -361,8 +362,12 @@ class OrderManager:
             tif = (intent.time_in_force or "").strip().lower() or None
             if not tif:
                 tif = "gtc" if is_resting_stop(order_type) else "day"
+            from app.execution.paper_support import TAG
+
+            tagged = (intent.attribution or {}).get("initial_stop_strategy") == TAG
             result = await self.broker.submit_order(
                 OrderRequest(
+                    paper_support_entry=tagged,
                     symbol=intent.symbol,
                     side=OrderSide(intent.side),
                     qty=intent.quantity,

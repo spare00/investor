@@ -68,6 +68,7 @@ class Settings(BaseSettings):
 
     # Interactive Brokers (TWS API via local Gateway / TWS — paper first)
     ibkr_host: str = "127.0.0.1"
+    paper_short_support: bool = False
     ibkr_port: int = 4002  # Gateway paper default; TWS paper often 7497
     ibkr_client_id: int = 1
     ibkr_account: str = ""  # e.g. DUR804020 — optional if only one managed account

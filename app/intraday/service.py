@@ -240,6 +240,17 @@ class IntradayService:
         if qty <= 0:
             return 0
         side = "sell" if float(lc.quantity or 0) >= 0 else "buy"
+        from app.execution.paper_support import TAG, gap_exit_available
+
+        if (lc.exit_policy or {}).get("initial_stop_strategy") == TAG:
+            try:
+                if not await gap_exit_available(
+                    self.session, lc, OrderManager(self.session, settings=self.settings).broker
+                ):
+                    return 0
+            except Exception:
+                logger.exception("short_support_exit_unverified", symbol=lc.symbol)
+                return 0
         key = f"hard-stop:{lc.id}:{datetime.now(UTC).date().isoformat()}"
         validation = ExecutionValidationResult(
             approved=True,

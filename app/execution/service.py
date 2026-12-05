@@ -450,6 +450,10 @@ class ExecutionService:
         venue = str((intent.metadata_json or {}).get("venue") or resolve_venue(self.settings).value)
         con_id_raw = (intent.metadata_json or {}).get("con_id")
         con_id = int(con_id_raw) if con_id_raw else None
+        from app.execution.paper_support import TAG
+
+        tag = (intent.metadata_json or {}).get("initial_stop_strategy")
+        strategy = {"initial_stop_strategy": TAG} if tag == TAG else {}
         order_row = Order(
             id=uuid4(),
             broker_order_id=None,
@@ -465,6 +469,7 @@ class ExecutionService:
             submitted_at=datetime.now(UTC),
             raw_payload=freeze_into(
                 {
+                    **strategy,
                     "intent_id": str(intent.id),
                     "state": InternalOrderState.SUBMITTING.value,
                     "venue": venue,
@@ -480,6 +485,7 @@ class ExecutionService:
             result = await self.broker.submit_order(
                 OrderRequest(
                     symbol=intent.symbol,
+                    paper_support_entry=bool(strategy),
                     side=OrderSide.BUY if intent.side.lower() == "buy" else OrderSide.SELL,
                     qty=qty,
                     order_type=order_row.order_type,
@@ -494,6 +500,7 @@ class ExecutionService:
             order_row.status = result.status.value
             order_row.raw_payload = freeze_into(
                 {
+                    **strategy,
                     "intent_id": str(intent.id),
                     "broker": result.raw,
                     "state": InternalOrderState.SUBMITTED.value,
