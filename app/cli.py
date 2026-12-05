@@ -427,6 +427,8 @@ def main(argv: list[str] | None = None) -> int:
 
     simulation = sub.add_parser("simulation")
     sim_sub = simulation.add_subparsers(dest="sim_cmd", required=True)
+    swing = sim_sub.add_parser("compare-short-stops", help="Replay one paper short-book long signal")
+    swing.add_argument("--fixture", type=Path, required=True)
     sim_run = sim_sub.add_parser("run")
     sim_run.add_argument("--scenario", default="bull-market")
     sim_run.add_argument("--days", type=int, default=5)
@@ -776,6 +778,11 @@ async def _alerts_cmd(args: argparse.Namespace) -> dict:
 
 async def _simulation_cmd(args: argparse.Namespace) -> dict:
     from uuid import UUID
+
+    if args.sim_cmd == "compare-short-stops":
+        from app.simulation.short_stops import Replay, compare
+
+        return compare(Replay.model_validate_json(args.fixture.read_bytes()))
 
     from app.simulation.runner import MultiDaySimulationRunner
 
