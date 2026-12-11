@@ -56,6 +56,29 @@ def snapshot_inventory(snapshot: PortfolioSnapshot) -> tuple[dict[str, Any] | No
     positions = payload.get("positions")
     if not isinstance(positions, list) or len(positions) != snapshot.open_positions:
         return unavailable("endpoint_inventory_missing_or_incomplete")
+
+    def _dated_rate(currency: str) -> tuple[float | None, str | None, str | None]:
+        """(rate, broker_as_of, unavailable_reason); rate None iff reason set."""
+        if account.get("account_evidence_version") != 1:
+            return None, None, "historical_position_FX_unverified"
+        candidates = [
+            row
+            for row in account.get("raw_account_values", [])
+            if row.get("tag") == "ExchangeRate" and row.get("currency") == currency
+        ]
+        if len(candidates) != 1 or not candidates[0].get("broker_as_of"):
+            return None, None, "historical_position_FX_time_unverified"
+        try:
+            observed = datetime.fromisoformat(candidates[0]["broker_as_of"])
+            rate = float(candidates[0]["value"])
+            if observed.tzinfo is None or not 0 <= (now - observed).total_seconds() <= 30:
+                return None, None, "historical_position_FX_not_near_snapshot"
+            if not isfinite(rate) or rate <= 0:
+                return None, None, "invalid_position_FX_rate"
+        except (ValueError, TypeError):
+            return None, None, "invalid_position_FX_evidence"
+        return rate, observed.isoformat(), None
+
     holdings: list[InventoryPosition] = []
     fx_evidence = []
     now = (
@@ -76,25 +99,11 @@ def snapshot_inventory(snapshot: PortfolioSnapshot) -> tuple[dict[str, Any] | No
             return unavailable("position_currency_or_venue_unverified")
         rate = 1.0
         if currency != "AUD":
-            if account.get("account_evidence_version") != 1:
-                return unavailable("historical_position_FX_unverified")
-            candidates = [
-                row
-                for row in account.get("raw_account_values", [])
-                if row.get("tag") == "ExchangeRate" and row.get("currency") == currency
-            ]
-            if len(candidates) != 1 or not candidates[0].get("broker_as_of"):
-                return unavailable("historical_position_FX_time_unverified")
-            try:
-                observed = datetime.fromisoformat(candidates[0]["broker_as_of"])
-                rate = float(candidates[0]["value"])
-                if observed.tzinfo is None or not 0 <= (now - observed).total_seconds() <= 30:
-                    return unavailable("historical_position_FX_not_near_snapshot")
-                if not isfinite(rate) or rate <= 0:
-                    return unavailable("invalid_position_FX_rate")
-            except (ValueError, TypeError):
-                return unavailable("invalid_position_FX_evidence")
-            fx_evidence.append({"currency": currency, "rate": rate, "as_of": observed.isoformat()})
+            position_rate, observed_iso, reason = _dated_rate(currency)
+            if position_rate is None:
+                return unavailable(reason)
+            rate = position_rate
+            fx_evidence.append({"currency": currency, "rate": rate, "as_of": observed_iso})
         holdings.append(
             InventoryPosition(
                 symbol=str(position.get("symbol") or "").upper(),
@@ -104,20 +113,84 @@ def snapshot_inventory(snapshot: PortfolioSnapshot) -> tuple[dict[str, Any] | No
                 market_value_aud=mv * rate,
             )
         )
-    residual = equity - cash - sum(item.market_value_aud for item in holdings)
+
+    # Broker-identity reconciliation. IBKR's own endpoint numbers close
+    # exactly: NetLiquidation − TotalCashValue − AccruedCash −
+    # GrossPositionValue is zero to the cent, so when those rows are present
+    # the mark is verifiable as a complete inventory and accrued interest
+    # joins cash. Positions stay attributed with the dated ledger rate; the
+    # gap between that attribution and the broker's own conversion is a
+    # bounded allowance (measured in single-digit bps of the converted
+    # position value), not rounding to be eaten silently.
+    raw_rows = account.get("raw_account_values") or []
+    accrued_rows = [
+        row
+        for row in raw_rows
+        if row.get("tag") == "AccruedCash"
+        and str(row.get("currency") or "").strip().upper() not in {"", "BASE"}
+    ]
+    accrued_total = 0.0
+    for row in accrued_rows:
+        try:
+            value = float(row.get("value"))
+        except (TypeError, ValueError):
+            return unavailable("currency_cash_evidence_invalid")
+        if not isfinite(value):
+            return unavailable("currency_cash_evidence_invalid")
+        currency = str(row.get("currency") or "").upper()
+        if value and currency != "AUD":
+            accrual_rate, _observed_iso, reason = _dated_rate(currency)
+            if accrual_rate is None:
+                return unavailable(f"accrued_{reason}")
+            value = value * accrual_rate
+        accrued_total += value
+    gpv_value: float | None = None
+    for row in raw_rows:
+        if row.get("tag") == "GrossPositionValue" and str(
+            row.get("currency") or ""
+        ).strip().upper() in {"", "AUD"}:
+            try:
+                gpv_value = float(row.get("value"))
+            except (TypeError, ValueError):
+                gpv_value = None
+            break
     tolerance = 0.005 * (len(positions) + 2)
-    if abs(residual) > tolerance:
-        return unavailable("endpoint_inventory_does_not_reconcile_to_NAV")
-    if cash + residual < 0:
+    attributed = sum(item.market_value_aud for item in holdings)
+    accrued_present = bool(accrued_rows)
+    if accrued_present and gpv_value is not None:
+        identity = equity - cash - accrued_total - gpv_value
+        if not isfinite(identity) or abs(identity) > tolerance:
+            return unavailable("endpoint_inventory_does_not_reconcile_to_NAV")
+        if not positions and abs(gpv_value) > tolerance:
+            return unavailable("endpoint_inventory_does_not_reconcile_to_NAV")
+        residual = equity - (cash + accrued_total) - attributed
+        # Single-digit-bps broker FX conversion slop is observed in practice;
+        # 0.25% of the broker's own converted gross value is the audit fence.
+        allowance = tolerance + 0.0025 * abs(gpv_value)
+        if abs(residual) > allowance:
+            return unavailable("position_FX_conversion_exceeds_allowance")
+        cash_aud = cash + accrued_total + residual
+        reconciliation_basis = "broker_identity_and_fx_conversion_allowance"
+    else:
+        # Payloads predating the identity rows keep the legacy algebra.
+        residual = equity - cash - attributed
+        if abs(residual) > tolerance:
+            return unavailable("endpoint_inventory_does_not_reconcile_to_NAV")
+        cash_aud = cash + residual
+        reconciliation_basis = "legacy_endpoint_algebra"
+    if cash_aud < 0:
         return unavailable("rounding_would_create_borrow")
-    # A bounded reported-value rounding residual is assigned to cash and disclosed.
+    # A bounded reported-value residual is assigned to cash and disclosed.
     inventory = {
         "equity_aud": equity,
         "reported_cash_aud": cash,
-        "cash_aud": cash + residual,
+        "accrued_cash_aud": accrued_total if accrued_present else None,
+        "gross_position_value_aud": gpv_value if (accrued_present and gpv_value is not None) else None,
+        "cash_aud": cash_aud,
         "rounding_residual_aud": residual,
         "positions": holdings,
         "fx_evidence": fx_evidence,
+        "reconciliation_basis": reconciliation_basis,
     }
     # The detail stays JSON-safe; the typed holdings live on the inventory.
     summary = {key: value for key, value in inventory.items() if key != "positions"}

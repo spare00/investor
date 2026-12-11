@@ -12,7 +12,7 @@ from app.models import PortfolioSnapshot
 from app.performance.benchmark_evidence import BenchmarkEvidencePoint, import_benchmark_points
 from app.performance.policy_comparisons import CASH, POLICY_WEIGHTS, three_comparisons
 from app.performance.service import PerformanceService
-from app.performance.snapshot_allocation import snapshot_index_weights
+from app.performance.snapshot_allocation import snapshot_index_weights, snapshot_inventory
 
 DAYS = ["2024-01-02", "2024-01-03", "2024-01-04"]
 
@@ -113,6 +113,113 @@ def test_snapshot_weight_currency_and_nav_checks():
     assert (
         snapshot_index_weights(row)[1]["reason"] == "endpoint_inventory_does_not_reconcile_to_NAV"
     )
+
+
+def _identity_payload(row, *, accrued=5.0, gpv=800.0, rate=None, stamp_offset=5.0):
+    """Turn a snapshot into a live IBKR-shaped one: dated FX + identity rows.
+
+    IBKR closes exactly: NetLiquidation − TotalCashValue − AccruedCash −
+    GrossPositionValue = 0 to the cent. Position attribution uses the dated
+    ledger rate, which may differ from the broker's own conversion by a few
+    bps — the measured slop the allowance exists for.
+    """
+    from datetime import timedelta
+
+    at = row.as_of
+    rate = rate if rate is not None else 1.5
+    row.payload["account"]["account_evidence_version"] = 1
+    row.payload["account"]["raw_account_values"] = [
+        {
+            "tag": "AccruedCash",
+            "value": str(accrued),
+            "currency": "AUD",
+            "broker_as_of": (at - timedelta(seconds=stamp_offset)).isoformat(),
+        },
+        {
+            "tag": "GrossPositionValue",
+            "value": str(gpv),
+            "currency": "AUD",
+            "broker_as_of": (at - timedelta(seconds=stamp_offset)).isoformat(),
+        },
+        {
+            "tag": "ExchangeRate",
+            "currency": "USD",
+            "value": str(rate),
+            "broker_as_of": (at - timedelta(seconds=stamp_offset)).isoformat(),
+        },
+    ]
+    row.payload["positions"][0].update(venue="US", currency="USD")
+    return row
+
+
+def test_broker_identity_reconciliation_accepts_measured_fx_conversion_slop():
+    """IBKR closes exactly; attribution gaps are bounded by an FX allowance.
+
+    identity: 1005 equity − 200 total cash − 5 accrued − 800 gross = 0.
+    The USD position is 533.33 USD at the broker's own 1.5 conversion.
+    """
+    row = _identity_payload(
+        snapshot(datetime(2024, 1, 2, 21, 5, tzinfo=UTC), equity=1005.0, cash=200.0)
+    )
+    row.payload["positions"][0]["market_value"] = 800.0 / 1.5  # USD ≈ 533.33
+
+    # Baseline: ledger rate equals the broker's own conversion.
+    inventory, quality = snapshot_inventory(row)
+    assert inventory is not None
+    assert quality["status"] == "AVAILABLE"
+    assert quality["reconciliation_basis"] == "broker_identity_and_fx_conversion_allowance"
+    assert quality["accrued_cash_aud"] == pytest.approx(5.0)
+    assert quality["gross_position_value_aud"] == pytest.approx(800.0)
+    assert quality["rounding_residual_aud"] == pytest.approx(0.0, abs=1e-6)
+    # Accrued interest joins cash for weights.
+    weights = snapshot_index_weights(row)[0]
+    assert weights[CASH] == pytest.approx(205.0 / 1005.0)
+
+    # ~3bps of ledger/broker conversion slop stays inside the 0.25% fence.
+    row.payload["account"]["raw_account_values"][2]["value"] = "1.4995"
+    inventory, slop_quality = snapshot_inventory(row)
+    assert inventory is not None
+    assert abs(slop_quality["rounding_residual_aud"]) < slop_quality["gross_position_value_aud"] * 0.0025
+
+    # 50bps off is not conversion slop — the mark is not a verified inventory.
+    row.payload["account"]["raw_account_values"][2]["value"] = "1.4925"
+    inventory, quality = snapshot_inventory(row)
+    assert inventory is None
+    assert quality["reason"] == "position_FX_conversion_exceeds_allowance"
+
+
+def test_broker_identity_break_marks_the_inventory_unavailable():
+    row = _identity_payload(
+        snapshot(datetime(2024, 1, 2, 21, 5, tzinfo=UTC), equity=1006.0, cash=200.0)
+    )
+    row.payload["positions"][0]["market_value"] = 800.0 / 1.5
+    # NetLiquidation does not close against cash + accrued + gross position.
+    inventory, quality = snapshot_inventory(row)
+    assert inventory is None
+    assert quality["reason"] == "endpoint_inventory_does_not_reconcile_to_NAV"
+
+
+def test_undatable_accrued_fx_leg_fails_closed():
+    """An accrued leg in a currency without dated FX evidence fails the mark."""
+    from datetime import timedelta
+
+    # AUD-only position: identity rows close, then an EUR accrued leg arrives
+    # with no ExchangeRate evidence to date its conversion.
+    row = _identity_payload(
+        snapshot(datetime(2024, 1, 2, 21, 5, tzinfo=UTC), equity=1005.0, cash=200.0, mv=800.0)
+    )
+    row.payload["positions"][0].update(venue="AU", currency="AUD", market_value=800.0)
+    row.payload["account"]["raw_account_values"].append(
+        {
+            "tag": "AccruedCash",
+            "value": "10.0",
+            "currency": "EUR",
+            "broker_as_of": (row.as_of - timedelta(seconds=5)).isoformat(),
+        }
+    )
+    inventory, quality = snapshot_inventory(row)
+    assert inventory is None
+    assert quality["reason"] == "accrued_historical_position_FX_time_unverified"
 
 
 @pytest.mark.asyncio
