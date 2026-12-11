@@ -132,6 +132,57 @@ async def test_pipeline_premarket_fixture(session: AsyncSession) -> None:
 
 
 @pytest.mark.asyncio
+async def test_pipeline_derives_indicators_from_stored_history(session: AsyncSession) -> None:
+    """The daily path enriches markets so eligibility gates see measured inputs."""
+    from app.services.normalize import NormalizedMarketSnapshot
+    from app.storage.repositories import MarketSnapshotRepository
+
+    now = datetime.now(UTC).replace(microsecond=0)
+    repo = MarketSnapshotRepository(session)
+    for i in range(22):
+        seed_day = (now - timedelta(days=22 - i)).replace(hour=16, minute=0, second=0)
+        await repo.add(
+            NormalizedMarketSnapshot(
+                symbol="QQQ",
+                as_of=seed_day,
+                provider="history-seed",
+                last=100.0 + (i % 3),
+                open=99.9,
+                high=101.0,
+                low=99.0,
+                volume=2_000_000.0,
+                avg_volume_20d=None,
+                atr_14=None,
+                rsi_14=None,
+                sma_20=None,
+                sma_50=None,
+                sma_200=None,
+                bid=99.9,
+                ask=100.1,
+                spread_bps=20.0,
+                premarket_change_pct=None,
+                gap_pct=None,
+                vix=None,
+                raw_payload={"seed": True},
+                freshness_score=1.0,
+                quality_score=0.8,
+            )
+        )
+    await session.commit()
+
+    result = await DataCollectionPipeline(session, fixture_mode=True).collect("PREMARKET")
+    bundle = result.legacy_bundle
+    assert bundle is not None
+    qqq = next(m for m in bundle.markets if m.symbol == "QQQ")
+    assert qqq.sma_20 is not None
+    assert qqq.rsi_14 is not None
+    assert qqq.atr_14 is not None
+    assert qqq.avg_volume_20d is not None
+    eligibility = next(e for e in bundle.eligibility if e.symbol == "QQQ")
+    assert "insufficient_volume" not in eligibility.reasons
+
+
+@pytest.mark.asyncio
 async def test_context_builder_injection_isolation(session: AsyncSession) -> None:
     result = await DataCollectionPipeline(session, fixture_mode=True).collect("ON_DEMAND")
     ctx = MarketIntelligenceContextBuilder().build(

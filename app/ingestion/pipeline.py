@@ -430,6 +430,59 @@ class DataCollectionPipeline:
                     "market_snapshot_persist_failed", symbol=getattr(item, "symbol", None)
                 )
 
+    async def _derive_indicators(self, markets: list[Any], *, now: datetime) -> None:
+        """Fill daily-bar indicators from stored session prints, in place.
+
+        Same contract as ``DataCollectionService._attach_session_history``: the
+        IBKR feed supplies OHLCV only, so gates reading ``avg_volume_20d`` /
+        ``rsi_14`` / ``atr_14`` / ``sma_*`` starve unless the values are
+        derived from persistence. History loading never fails the collection.
+        """
+        if not markets:
+            return
+        from datetime import timedelta
+
+        from app.market.indicators import INDICATOR_SESSIONS, enrich_market_snapshots
+        from app.storage.repositories import MarketSnapshotRepository
+        from app.universe.accumulation import (
+            collapse_snapshots_to_sessions,
+            session_date_for,
+            session_print_from_row,
+            upsert_session,
+        )
+
+        repo = MarketSnapshotRepository(self.session)
+        indicator_prints: dict[str, list[Any]] = {}
+        try:
+            since = now - timedelta(days=INDICATOR_SESSIONS + 15)
+            by_sym = await repo.recent_by_symbol([m.symbol for m in markets], since=since)
+            for sym, rows in by_sym.items():
+                indicator_prints[sym] = collapse_snapshots_to_sessions(
+                    rows, symbol=sym, max_sessions=INDICATOR_SESSIONS
+                )
+        except Exception:  # noqa: BLE001 — indicators are additive, never fail closed
+            logger.exception("indicator_history_load_failed")
+            return
+        for market in markets:
+            printed = session_print_from_row(market)
+            if printed is None:
+                try:
+                    printed = session_print_from_row(
+                        market, session_date=session_date_for(market.as_of, market.symbol)
+                    )
+                except Exception:  # noqa: BLE001
+                    printed = None
+            if printed is not None:
+                key = market.symbol.upper()
+                indicator_prints[key] = upsert_session(
+                    indicator_prints.get(key, []),
+                    printed,
+                    max_sessions=INDICATOR_SESSIONS,
+                )
+        enriched = enrich_market_snapshots(markets, indicator_prints, now=now)
+        if enriched:
+            logger.info("market_indicators_derived", enriched=enriched)
+
     async def _to_legacy_bundle(
         self,
         workflow_id: UUID,
@@ -497,6 +550,10 @@ class DataCollectionPipeline:
                 },
             )
             markets.append(normalize_market_quote(raw, now=now))
+
+        # Daily-bar indicators from stored prints must exist before eligibility,
+        # mirroring DataCollectionService.collect_premarket.
+        await self._derive_indicators(markets, now=now)
 
         raw_macro = RawMacroSnapshot(
             as_of=now,
