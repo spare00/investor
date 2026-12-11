@@ -742,8 +742,18 @@ class IbkrBroker:
         return out
 
     @staticmethod
-    def _ledger_currency_rows(rows: list[Any]) -> list[dict[str, Any]]:
-        """Normalize native-currency ledger values while preserving the API tag."""
+    def _ledger_currency_rows(
+        rows: list[Any], *, observed_at: datetime | None = None
+    ) -> list[dict[str, Any]]:
+        """Normalize native-currency ledger values while preserving the API tag.
+
+        The account-values API reports current values synchronously and
+        supplies no per-row timestamp, so the honest ``broker_as_of`` is the
+        delivery instant of the fetch: evidence gates can then verify the FX
+        read happened within seconds of the account mark instead of rejecting
+        every post-2026-10 snapshot as ``historical_position_FX_time_unverified``.
+        """
+        stamp = (observed_at or datetime.now(UTC)).isoformat()
         by_key: dict[tuple[str, str], dict[str, Any]] = {}
         for row in rows:
             source_tag = str(row.tag)
@@ -760,7 +770,7 @@ class IbkrBroker:
                 "currency": currency,
                 "value": str(row.value),
                 "source_tag": source_tag,
-                "broker_as_of": None,
+                "broker_as_of": stamp,
             }
         return list(by_key.values())
 
@@ -770,7 +780,7 @@ class IbkrBroker:
         rows = await self._account_summary_rows(ib, account)
         account_values = await self._account_value_rows(ib, account)
         summary = self._summary_map_from_rows(rows)
-        ledger_rows = self._ledger_currency_rows(account_values)
+        ledger_rows = self._ledger_currency_rows(account_values, observed_at=datetime.now(UTC))
         raw_account_values = [
             {
                 "tag": str(row.tag),

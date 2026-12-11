@@ -398,6 +398,31 @@ async def test_account_cash_evidence_uses_ibkr_native_currency_ledger_rows() -> 
     }
 
 
+    # The API supplies no per-row timestamps, so ledger rows carry the fetch
+    # delivery instant as broker_as_of — the stamp the inventory/FX evidence
+    # gates need to date the FX read against the account mark.
+    from datetime import UTC, datetime
+
+    stamped = [
+        row
+        for row in account["raw_account_values"]
+        if str(row.get("source_tag") or "").startswith("$LEDGER-")
+    ]
+    assert stamped, "ledger rows missing"
+    observed = datetime.fromisoformat(stamped[0]["broker_as_of"])
+    now = datetime.now(UTC)
+    assert observed.tzinfo is not None
+    assert 0 <= (now - observed).total_seconds() < 10
+    assert all(row["broker_as_of"] == stamped[0]["broker_as_of"] for row in stamped)
+    # Summary-derived rows keep the honest None: the broker dated nothing there.
+    assert all(
+        row["broker_as_of"] is None
+        for row in account["raw_account_values"]
+        if not str(row.get("source_tag") or "").startswith("$LEDGER-")
+        and row["tag"] == "ExchangeRate"
+    )
+
+
 def test_hyphenated_execution_time_is_utc_independent_of_host() -> None:
     from datetime import UTC, datetime
 
