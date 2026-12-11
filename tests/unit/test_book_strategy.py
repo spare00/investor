@@ -224,6 +224,101 @@ def test_tape_regime_does_not_treat_friday_selloff_as_risk_on():
     assert benchmark_session_regime({"QQQ": 7.02}, benchmarks=benchmarks) == MarketRegime.NEUTRAL
 
 
+def _idx_bar(
+    symbol: str,
+    *,
+    last: float = 100.0,
+    sma_20: float | None = None,
+    rsi_14: float | None = None,
+    atr_14: float | None = None,
+) -> BarSnapshot:
+    return BarSnapshot(
+        symbol=symbol,
+        last=last,
+        sma_20=sma_20,
+        rsi_14=rsi_14,
+        atr_14=atr_14,
+    )
+
+
+def test_measured_tape_regime_preserves_session_only_verdict():
+    from app.agents.macro_strategist import measured_tape_regime
+
+    benchmarks = ("SPY", "QQQ")
+    # No session moves, no bars: unchanged session-only behaviour.
+    regime, facts = measured_tape_regime(moves_pct={}, benchmarks=benchmarks)
+    assert regime == MarketRegime.NEUTRAL and facts == []
+    # Session spike alone still flips the label.
+    regime, facts = measured_tape_regime(
+        moves_pct={"SPY": 2.0, "QQQ": 2.4}, benchmarks=benchmarks
+    )
+    assert regime == MarketRegime.RISK_ON
+    assert facts == ["session: benchmarks all >= +1.5%"]
+    regime, _ = measured_tape_regime(moves_pct={"SPY": -2.0, "QQQ": -2.4}, benchmarks=benchmarks)
+    assert regime == MarketRegime.RISK_OFF
+
+
+def test_measured_tape_regime_responds_to_multiday_drift():
+    from app.agents.macro_strategist import measured_tape_regime
+
+    benchmarks = ("SPY", "QQQ")
+    bars = [
+        _idx_bar("SPY", last=105.0, sma_20=100.0, rsi_14=61.0),
+        _idx_bar("QQQ", last=110.0, sma_20=104.0, rsi_14=58.0),
+        _idx_bar("IWM", last=52.0, sma_20=50.0),
+        _idx_bar("DIA", last=41.0, sma_20=40.0),
+    ]
+    # A quiet session used to pin this tape at NEUTRAL; breadth + momentum
+    # now carry the multi-day drift to RISK_ON on measured inputs alone.
+    regime, facts = measured_tape_regime(
+        moves_pct={"SPY": 0.2, "QQQ": -0.1}, benchmarks=benchmarks, index_bars=bars
+    )
+    assert regime == MarketRegime.RISK_ON
+    assert "trend: 4/4 index bars above sma20" in facts
+    assert any(fact.startswith("momentum: median benchmark rsi14") for fact in facts)
+
+    # The mirror-image tape is RISK_OFF, not another pinned NEUTRAL.
+    down = [
+        _idx_bar("SPY", last=95.0, sma_20=100.0, rsi_14=41.0),
+        _idx_bar("QQQ", last=99.0, sma_20=104.0, rsi_14=43.0),
+        _idx_bar("IWM", last=48.0, sma_20=50.0),
+        _idx_bar("DIA", last=39.0, sma_20=40.0),
+    ]
+    regime, facts = measured_tape_regime(
+        moves_pct={"SPY": -0.2, "QQQ": 0.1}, benchmarks=benchmarks, index_bars=down
+    )
+    assert regime == MarketRegime.RISK_OFF
+
+
+def test_measured_tape_regime_stays_neutral_on_mixed_or_volatile_tape():
+    from app.agents.macro_strategist import measured_tape_regime
+
+    benchmarks = ("SPY", "QQQ")
+    mixed = [
+        _idx_bar("SPY", last=105.0, sma_20=100.0, rsi_14=53.0),
+        _idx_bar("QQQ", last=99.0, sma_20=100.0, rsi_14=49.0),
+        _idx_bar("IWM", last=48.0, sma_20=50.0),
+        _idx_bar("DIA", last=41.0, sma_20=40.0),
+    ]
+    regime, facts = measured_tape_regime(
+        moves_pct={"SPY": 0.3, "QQQ": -0.3}, benchmarks=benchmarks, index_bars=mixed
+    )
+    assert regime == MarketRegime.NEUTRAL
+    assert any(fact.startswith("trend:") for fact in facts)
+
+    # A strong uptrend with benchmark ATR >= 3% keeps one point in reserve:
+    # high realised volatility trims the risk-on score to NEUTRAL.
+    volatile = [
+        _idx_bar("SPY", last=105.0, sma_20=100.0, rsi_14=62.0, atr_14=3.5),
+        _idx_bar("QQQ", last=110.0, sma_20=104.0, rsi_14=60.0, atr_14=4.0),
+    ]
+    regime, facts = measured_tape_regime(
+        moves_pct={}, benchmarks=benchmarks, index_bars=volatile
+    )
+    assert regime == MarketRegime.NEUTRAL
+    assert any(fact.startswith("volatility: median benchmark atr14") for fact in facts)
+
+
 def test_index_defaults_to_the_medium_sleeve() -> None:
     assert horizon_for_symbol("QQQ") == "medium"
     assert horizon_for_symbol("SPY") == "medium"

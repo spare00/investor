@@ -11,7 +11,7 @@ from zoneinfo import ZoneInfo
 from app.agents.briefs import mi_summary_for_downstream
 from app.agents.cio import CIOAgent
 from app.agents.devils_advocate import DevilsAdvocateAgent
-from app.agents.macro_strategist import MacroStrategistAgent, benchmark_session_regime
+from app.agents.macro_strategist import MacroStrategistAgent, measured_tape_regime
 from app.agents.market_intelligence import MarketIntelligenceAgent
 from app.agents.quant_strategist import QuantStrategistAgent
 from app.agents.risk_manager import RiskManagerAgent
@@ -502,7 +502,12 @@ class AgentPipeline:
                 for bar in index_bars
                 if bar.symbol in benchmarks and bar.open and bar.gap_pct is not None
             }
-            regime = benchmark_session_regime(moves, benchmarks=benchmarks)
+            # Measured multi-day tape joins the session moves: the ±1.5% single-
+            # session rule alone pinned the regime at NEUTRAL through sustained
+            # multi-day drift (see docs/sleeve_supply.md and the 2026-12 review).
+            regime, tape_facts = measured_tape_regime(
+                moves_pct=moves, benchmarks=benchmarks, index_bars=index_bars
+            )
             observed = all(symbol in moves for symbol in benchmarks)
             note = (
                 ", ".join(f"{symbol} {moves[symbol]:+.2f}%" for symbol in benchmarks)
@@ -512,11 +517,11 @@ class AgentPipeline:
             macro_out = MacroStrategistOutput(
                 timestamp=as_of,
                 market_regime=regime,
-                confidence=0.65 if observed else 0.4,
-                data_quality_score=0.8 if observed else 0.4,
-                bullish_factors=[note] if regime == MarketRegime.RISK_ON else [],
-                bearish_factors=[note] if regime == MarketRegime.RISK_OFF else [],
-                conflicts=[f"Fixture macro excluded from regime. {note}"],
+                confidence=0.65 if observed else (0.55 if tape_facts else 0.4),
+                data_quality_score=0.8 if observed else (0.6 if tape_facts else 0.4),
+                bullish_factors=tape_facts if regime == MarketRegime.RISK_ON else [],
+                bearish_factors=tape_facts if regime == MarketRegime.RISK_OFF else [],
+                conflicts=[f"Fixture macro excluded from regime. {note}", *tape_facts],
                 trace=_trace().model_copy(
                     update={
                         "model_name": "benchmark-session-rules",
