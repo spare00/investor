@@ -21,10 +21,16 @@ Conventions:
 from __future__ import annotations
 
 from collections.abc import Mapping, Sequence
-from datetime import datetime
-from typing import Protocol
+from datetime import UTC, datetime
+from typing import TYPE_CHECKING, Any, Protocol
 
 from app.services.normalize import score_market_quality_fields
+
+if TYPE_CHECKING:  # pragma: no cover — typing only, avoids import cycles
+    from sqlalchemy.ext.asyncio import AsyncSession
+
+    from app.storage.repositories import MarketSnapshotRepository
+
 
 # sma_200 needs 200 sessions plus today's partial print; +20 buffer.
 INDICATOR_SESSIONS = 220
@@ -185,3 +191,78 @@ def enrich_market_snapshots(
             )
             enriched += 1
     return enriched
+
+
+async def derive_indicators_for_markets(
+    session: AsyncSession,
+    markets: list[Any],
+    *,
+    now: datetime,
+    rows_by_symbol: Mapping[str, Sequence[Any]] | None = None,
+    repository: MarketSnapshotRepository | None = None,
+) -> int:
+    """Fill daily-bar indicators on market snapshots from stored prints, in place.
+
+    One shared derivation so every persistence path writes the same measured
+    fields: collection, the daily ingestion pipeline and the universe tape
+    hygiene all store quotes, and a consumer reading the newest stored row
+    (screeners, sleeve-supply diagnostics) must not see structural ``None``s
+    from whichever writer happened to run last. History loading never fails
+    the caller; pre-loaded ``rows_by_symbol`` avoids a second query when the
+    caller already read the history.
+    """
+    from datetime import timedelta
+
+    from app.storage.repositories import MarketSnapshotRepository as _Repo
+    from app.universe.accumulation import (
+        collapse_snapshots_to_sessions,
+        session_date_for,
+        session_print_from_row,
+        upsert_session,
+    )
+
+    markets = [m for m in markets if getattr(m, "symbol", None)]
+    if not markets:
+        return 0
+    repo = repository or _Repo(session)
+    by_symbol: dict[str, list[Any]] = {
+        str(sym).upper(): list(rows) for sym, rows in (rows_by_symbol or {}).items()
+    }
+    if rows_by_symbol is None:
+        try:
+            since = (now if now.tzinfo else now.replace(tzinfo=UTC)) - timedelta(
+                days=INDICATOR_SESSIONS + 15
+            )
+            loaded = await repo.recent_by_symbol([m.symbol for m in markets], since=since)
+            by_symbol = {str(sym).upper(): list(rows) for sym, rows in loaded.items()}
+        except Exception:  # noqa: BLE001 — indicators are additive, never fail closed
+            from app.core.logging import get_logger
+
+            get_logger(__name__).exception("indicator_history_load_failed")
+            return 0
+    indicator_prints: dict[str, list[Any]] = {}
+    for symbol, rows in by_symbol.items():
+        indicator_prints[symbol] = collapse_snapshots_to_sessions(
+            rows, symbol=symbol, max_sessions=INDICATOR_SESSIONS
+        )
+    for market in markets:
+        printed = session_print_from_row(market)
+        if printed is None:
+            try:
+                printed = session_print_from_row(
+                    market,
+                    session_date=session_date_for(
+                        market.as_of if market.as_of.tzinfo else market.as_of.replace(tzinfo=UTC),
+                        market.symbol,
+                    ),
+                )
+            except Exception:  # noqa: BLE001
+                printed = None
+        if printed is not None:
+            key = str(market.symbol).upper()
+            indicator_prints[key] = upsert_session(
+                indicator_prints.get(key, []),
+                printed,
+                max_sessions=INDICATOR_SESSIONS,
+            )
+    return enrich_market_snapshots(markets, indicator_prints, now=now)

@@ -445,19 +445,45 @@ class UniverseService:
             logger.warning("universe_tape_fetch_failed", error=str(exc)[:180], n=len(stale))
             return {"skipped": True, "reason": "fetch_failed", "stale": len(stale)}
         now = utc_now()
-        stored = 0
+        normalized = []
         for raw in raw_quotes or []:
             if not isinstance(raw, RawMarketQuote):
                 continue
             try:
-                await repo.add(normalize_market_quote(raw, now=now))
+                normalized.append(normalize_market_quote(raw, now=now))
+            except Exception:  # noqa: BLE001
+                logger.exception(
+                    "universe_tape_normalize_failed", symbol=getattr(raw, "symbol", None)
+                )
+        # The IBKR feed supplies OHLCV only; every tape row a screener or
+        # supply diagnostic later reads carries the same derived indicators
+        # as the collection paths.
+        enriched = 0
+        try:
+            from app.market.indicators import derive_indicators_for_markets
+
+            enriched = await derive_indicators_for_markets(
+                self.session, normalized, now=now
+            )
+        except Exception:  # noqa: BLE001 — indicators are additive, never fail closed
+            logger.exception("universe_tape_indicator_derive_failed")
+        stored = 0
+        for item in normalized:
+            try:
+                await repo.add(item)
                 stored += 1
             except Exception:  # noqa: BLE001
                 logger.exception(
-                    "universe_tape_persist_failed", symbol=getattr(raw, "symbol", None)
+                    "universe_tape_persist_failed", symbol=getattr(item, "symbol", None)
                 )
-        logger.info("universe_tape_refreshed", requested=len(stale), stored=stored, venue=venue)
-        return {"skipped": False, "fetched": stored, "stale": len(stale)}
+        logger.info(
+            "universe_tape_refreshed",
+            requested=len(stale),
+            stored=stored,
+            enriched=enriched,
+            venue=venue,
+        )
+        return {"skipped": False, "fetched": stored, "stale": len(stale), "enriched": enriched}
 
     async def build_session_focus(
         self,
