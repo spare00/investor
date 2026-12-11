@@ -432,8 +432,9 @@ async def test_the_report_reads_real_rows_separates_causes_and_writes_nothing():
                 # NVDA is a standing scalp name on the default US allowlist.
                 WatchlistSymbol(id=uuid4(), symbol="NVDA", horizon="scalp", **nominated),
                 WatchlistSymbol(id=uuid4(), symbol="SPY", horizon="medium", **nominated),
-                # PLTR is on neither venue allowlist, so entry never sees it.
-                WatchlistSymbol(id=uuid4(), symbol="PLTR", horizon="short", **nominated),
+                # ZZZT is in no membership pool and neither static allowlist,
+                # so the runtime entry universe can never see it.
+                WatchlistSymbol(id=uuid4(), symbol="ZZZT", horizon="short", **nominated),
                 WatchlistSymbol(
                     id=uuid4(),
                     symbol="META",
@@ -518,7 +519,7 @@ async def test_the_report_reads_real_rows_separates_causes_and_writes_nothing():
         )
         short = sleeve(report, "short")["symbols"][0]
         assert (short["symbol"], short["cause"], short["reason"]) == (
-            "PLTR",
+            "ZZZT",
             SupplyCause.CANDIDATE_ABSENT,
             "not_in_entry_allowlist_for_venue",
         )
@@ -534,6 +535,54 @@ async def test_the_report_reads_real_rows_separates_causes_and_writes_nothing():
             for table in (WatchlistSymbol, MarketSnapshot, SystemEvent)
         }
         assert after == before
+    await engine.dispose()
+
+
+@pytest.mark.asyncio
+async def test_dynamic_roster_promotions_are_entry_allowlisted_beyond_static_env():
+    """Universe-manager promotions must not file as allowlist-absent.
+
+    ``UniverseService.entry_universe`` — what the funnel and the execution
+    validator actually gate on — is ``active roster ∩ curated membership`` in
+    dynamic mode, which is wider than the static env allowlist. The report
+    used to measure against the static list and filed live candidates as
+    ``not_in_entry_allowlist_for_venue``.
+    """
+    engine = create_async_engine("sqlite+aiosqlite:///:memory:")
+    async with engine.begin() as connection:
+        await connection.run_sync(Base.metadata.create_all)
+    settings = Settings(app_env="test")
+    async with async_sessionmaker(engine, expire_on_commit=False)() as session:
+        filed = START - timedelta(days=30)
+        session.add_all(
+            [
+                # PLTR sits in the curated US membership pool but is NOT on the
+                # static TRADE_ALLOWLIST; its active roster row promotes it.
+                WatchlistSymbol(
+                    id=uuid4(),
+                    symbol="PLTR",
+                    horizon="short",
+                    status="active",
+                    source="universe_manager",
+                    created_at=filed,
+                    updated_at=filed,
+                ),
+            ]
+        )
+        await session.commit()
+
+        report = await sleeve_supply_report(
+            session, start=START, end=END, now=END, settings=settings
+        )
+        short = sleeve(report, "short")
+        pltr = next(s for s in short["symbols"] if s["symbol"] == "PLTR")
+        assert pltr["cause"] != SupplyCause.CANDIDATE_ABSENT
+        # No market observation exists in the period, so the honest verdict is
+        # DATA_MISSING — the allowlist no longer eats the candidate first.
+        assert (pltr["cause"], pltr["reason"]) == (
+            SupplyCause.DATA_MISSING,
+            "no_market_observation_in_period",
+        )
     await engine.dispose()
 
 

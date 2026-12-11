@@ -46,11 +46,51 @@ def _venue_for(symbol: str, settings: Settings) -> str:
     return venue_for_symbol(symbol, settings).value
 
 
+def _entry_allowlists_by_venue(
+    rows: list[WatchlistSymbol], settings: Settings
+) -> dict[str, set[str]]:
+    """Per-venue entry allowlist mirroring ``UniverseService.entry_universe``.
+
+    Dynamic mode promotes active watchlist names inside the curated membership
+    pools beyond the static env allowlist — the funnel and the execution
+    validator gate on that runtime universe. A diagnostic that reports only
+    the static list files live candidates as unusable (false
+    ``not_in_entry_allowlist_for_venue``). Static mode, or an empty active
+    roster, falls back to the static allowlist exactly like the service.
+    """
+    from app.market.venues import enabled_venues
+    from app.universe.book_strategy import is_active_strategy_horizon
+    from app.universe.candidates import membership_symbols
+
+    dynamic = (settings.universe_mode or "dynamic").lower() == "dynamic"
+    active = (
+        {
+            str(row.symbol).upper()
+            for row in rows
+            if str(row.status).lower() == "active" and is_active_strategy_horizon(row.horizon)
+        }
+        if dynamic
+        else set()
+    )
+    allowed: dict[str, set[str]] = {}
+    for venue in enabled_venues(settings):
+        base = set(settings.allowlist_for_venue(venue))
+        if active:
+            base = {
+                sym
+                for sym in membership_symbols(settings, venue=venue.value)
+                if sym in active
+            }
+        allowed[venue.value] = base
+    return allowed
+
+
 def _roster_entries(rows: list[WatchlistSymbol], settings: Settings) -> list[RosterEntry]:
     from app.services.universe import is_leveraged_etf
     from app.universe.allocation import assigned_horizon
 
     blocks_leveraged = not settings.allow_leveraged_etfs
+    allowlists = _entry_allowlists_by_venue(rows, settings)
     entries: list[RosterEntry] = []
     for row in rows:
         symbol = str(row.symbol).upper()
@@ -62,7 +102,7 @@ def _roster_entries(rows: list[WatchlistSymbol], settings: Settings) -> list[Ros
                 status=row.status,
                 source=row.source,
                 standing_horizon=assigned_horizon(symbol),
-                in_entry_allowlist=symbol in settings.allowlist_for_venue(venue),
+                in_entry_allowlist=symbol in allowlists.get(venue, set()),
                 venue=venue,
                 leveraged_etf_blocked=blocks_leveraged and is_leveraged_etf(symbol),
                 created_at=_utc(row.created_at),
