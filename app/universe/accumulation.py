@@ -125,12 +125,14 @@ def collapse_snapshots_to_sessions(
     return ordered[-max_sessions:]
 
 
-def upsert_session(prints: list[SessionPrint], incoming: SessionPrint) -> list[SessionPrint]:
+def upsert_session(
+    prints: list[SessionPrint], incoming: SessionPrint, *, max_sessions: int = MAX_SESSIONS
+) -> list[SessionPrint]:
     """Replace today's session or append, keep chronological + cap."""
     out = [p for p in prints if p.session_date != incoming.session_date]
     out.append(incoming)
     out.sort(key=lambda p: p.session_date)
-    return out[-MAX_SESSIONS:]
+    return out[-max_sessions:] if max_sessions > 0 else out
 
 
 def view_has_accumulation(view: Any) -> bool:

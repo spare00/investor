@@ -104,21 +104,42 @@ def score_news_quality(item: RawNewsItem, *, now: datetime | None = None) -> flo
     return max(0.0, min(1.0, round(score, 4)))
 
 
-def score_market_quality(quote: RawMarketQuote, *, now: datetime | None = None) -> float:
+def score_market_quality_fields(
+    *,
+    last: float | None,
+    as_of: datetime | None,
+    bid: float | None,
+    ask: float | None,
+    avg_volume_20d: float | None,
+    atr_14: float | None,
+    now: datetime | None = None,
+) -> float:
+    """Quality for a quote's measured fields; reusable after enrichment."""
     current = now or datetime.now(UTC)
     score = 1.0
-    required = [quote.last, quote.as_of]
-    if any(v is None for v in required) or quote.last <= 0:
+    if last is None or as_of is None or last <= 0:
         return 0.0
-    if quote.bid is None or quote.ask is None:
+    if bid is None or ask is None:
         score -= 0.15
-    if quote.avg_volume_20d is None:
+    if avg_volume_20d is None:
         score -= 0.1
-    if quote.atr_14 is None:
+    if atr_14 is None:
         score -= 0.1
-    age = score_freshness(quote.as_of, now=current, max_age_minutes=30)
+    age = score_freshness(as_of, now=current, max_age_minutes=30)
     score = min(score, 0.3 + 0.7 * age)
     return max(0.0, min(1.0, round(score, 4)))
+
+
+def score_market_quality(quote: RawMarketQuote, *, now: datetime | None = None) -> float:
+    return score_market_quality_fields(
+        last=quote.last,
+        as_of=quote.as_of,
+        bid=quote.bid,
+        ask=quote.ask,
+        avg_volume_20d=quote.avg_volume_20d,
+        atr_14=quote.atr_14,
+        now=now,
+    )
 
 
 def score_macro_quality(macro: RawMacroSnapshot, *, now: datetime | None = None) -> float:

@@ -138,21 +138,9 @@ class DataCollectionService:
 
         try:
             raw_quotes = await get_market_data_provider().fetch_quotes(universe, venue=venue)
-            for raw in raw_quotes:
-                norm = normalize_market_quote(raw, now=now)
-                bundle.markets.append(norm)
-                if self.persist_markets:
-                    await self.market_repo.add(norm)
-                bundle.eligibility.append(
-                    evaluate_symbol_eligibility(
-                        norm,
-                        settings=self.settings,
-                        horizon=horizons.get(norm.symbol.upper()),
-                        # Authoritative here; venue_for_symbol cannot tell which
-                        # side of a dual listing (BHP, CBA) this quote came from.
-                        venue=str(venue) if venue else None,
-                    )
-                )
+            for raw_quote in raw_quotes:
+                quote = normalize_market_quote(raw_quote, now=now)
+                bundle.markets.append(quote)
         except Exception as exc:  # noqa: BLE001
             msg = f"market_collection_failed: {exc}"
             bundle.errors.append(msg)
@@ -164,6 +152,24 @@ class DataCollectionService:
                     message=msg,
                     workflow_id=wf,
                 )
+
+        # Session history + derived indicators must land before persistence and
+        # eligibility so stored rows and risk gates see measured inputs.
+        await self._attach_session_history(bundle, universe)
+
+        for quote in bundle.markets:
+            if self.persist_markets:
+                await self.market_repo.add(quote)
+            bundle.eligibility.append(
+                evaluate_symbol_eligibility(
+                    quote,
+                    settings=self.settings,
+                    horizon=horizons.get(quote.symbol.upper()),
+                    # Authoritative here; venue_for_symbol cannot tell which
+                    # side of a dual listing (BHP, CBA) this quote came from.
+                    venue=str(venue) if venue else None,
+                )
+            )
 
         try:
             raw_macro = await get_macro_data_provider().fetch_macro()
@@ -211,8 +217,6 @@ class DataCollectionService:
             bundle.errors.append(msg)
             logger.exception("fundamentals_collection_failed", workflow_id=str(wf))
 
-        await self._attach_session_history(bundle, universe)
-
         news_scores = [n.quality_score for n in bundle.news if not n.is_duplicate]
         market_scores = [m.quality_score for m in bundle.markets]
         macro_score = bundle.macro.quality_score if bundle.macro else None
@@ -256,7 +260,14 @@ class DataCollectionService:
         return bundle
 
     async def _attach_session_history(self, bundle: CollectionBundle, universe: list[str]) -> None:
-        """Load recent session prints so Quant can see multi-day split-buy boxes."""
+        """Load recent session prints so Quant can see multi-day split-buy boxes.
+
+        Also derives the daily-bar indicators the IBKR quote feed omits
+        (``avg_volume_20d``, ``rsi_14``, ``atr_14``, ``sma_20/50/200``) from
+        the same stored prints, so persistence and eligibility see measured
+        inputs instead of structural ``None``s (see ``docs/sleeve_supply.md``).
+        """
+        from app.market.indicators import INDICATOR_SESSIONS, enrich_market_snapshots
         from app.universe.accumulation import (
             collapse_snapshots_to_sessions,
             session_date_for,
@@ -264,15 +275,23 @@ class DataCollectionService:
             upsert_session,
         )
 
+        now = bundle.collected_at
         history: dict[str, list[Any]] = {}
+        indicator_prints: dict[str, list[Any]] = {}
         try:
-            since = bundle.collected_at - timedelta(days=90)
+            # sma_200 needs a long window; the accumulation overlay slices its
+            # own short window from the same rows.
+            since = now - timedelta(days=INDICATOR_SESSIONS + 15)
             by_sym = await self.market_repo.recent_by_symbol(universe, since=since)
             for sym, rows in by_sym.items():
                 history[sym] = collapse_snapshots_to_sessions(rows, symbol=sym)
+                indicator_prints[sym] = collapse_snapshots_to_sessions(
+                    rows, symbol=sym, max_sessions=INDICATOR_SESSIONS
+                )
         except Exception:  # noqa: BLE001 — overlay is optional, never fail closed
             logger.exception("session_history_load_failed", workflow_id=str(bundle.workflow_id))
             history = {}
+            indicator_prints = {}
         for m in bundle.markets:
             printed = session_print_from_row(m)
             if printed is None:
@@ -280,5 +299,16 @@ class DataCollectionService:
                 printed = session_print_from_row(m, session_date=date)
             if printed is None:
                 continue
-            history[m.symbol.upper()] = upsert_session(history.get(m.symbol.upper(), []), printed)
+            key = m.symbol.upper()
+            history[key] = upsert_session(history.get(key, []), printed)
+            indicator_prints[key] = upsert_session(
+                indicator_prints.get(key, []), printed, max_sessions=INDICATOR_SESSIONS
+            )
         bundle.session_history = history
+        enriched = enrich_market_snapshots(bundle.markets, indicator_prints, now=now)
+        if enriched:
+            logger.info(
+                "market_indicators_derived",
+                workflow_id=str(bundle.workflow_id),
+                enriched=enriched,
+            )
