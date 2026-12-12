@@ -9,9 +9,9 @@
 
 | Tab | Data sources | UI |
 |-----|----------------|-----|
-| Overview | `/dashboard/summary` | Session, portfolio, risk, CIO, positions/orders, jobs, compact universe + ops strip (hard/force/alerts) |
+| Overview | `/dashboard/summary`, `/performance/cash-sleeve-targets` | Session, portfolio, **capital deployment vs policy (cash 20% aim / 10% floor, sleeves 20% ±5pp)**, risk, CIO, positions/orders, jobs, compact universe + ops strip (hard/force/alerts) |
 | Office | `/dashboard/summary`, `GET /dashboard/office-gossip` | Idle wander vs live-job sit/type. Staff speak short role-thoughts from the live book (local LLM, skipped while the committee holds the GPU; deterministic fallback otherwise) |
-| Performance | `/performance/*` | Portfolio / returns / risk / drawdown / trades |
+| Performance | `/performance/*` | NAV / **ex-FX NAV and FX rate from `/performance/equity-curve` (endpoint decomposition: total vs ex-FX vs FX+rest)**, returns / risk / drawdown / trades |
 | Agents | `/performance/agents`, `/calibration`, `/decisions` | Attribution KPIs, horizon/agent slices, decision evals with `summary.by_horizon` |
 | Operations | `/dashboard/summary` + `/operations/*` | Monitor, force-close, settlement/recon/overnight, recovery, alerts, LLM budget, universe horizons, ops KPIs |
 | Audit | `/status`, `/health`, `/decisions` | Status pills, risk caps, decision audit table |
@@ -32,6 +32,14 @@ Storage stays UTC. The dashboard **never shows UTC**.
 | **BNE** | `Australia/Brisbane` | Ops logs, alerts, errors, recovery, LLM budget day/month roll, universe focus, agent-run stamps |
 
 LLM daily/monthly budget counters roll at **BNE midnight** (`OPERATOR_TIMEZONE`); storage timestamps remain UTC.
+
+## Money display
+
+Storage stays UTC; the dashboard **never shows UTC**. Money renders in the
+account's base currency (`A$` for AUD, per-row `US$` for USD positions) —
+there is no bare `$`. The equity chart restates USD ETF prices into AUD at
+the dated broker FX rate and overlays the ex-FX NAV series; the window
+decomposition (total / ex-FX / FX+rest) appears as chips under the total.
 
 ## Safety
 

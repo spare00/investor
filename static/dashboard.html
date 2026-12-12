@@ -210,6 +210,19 @@
     .pill.good { color: var(--good); border-color: color-mix(in srgb, var(--good) 50%, var(--line)); }
     .pill.bad { color: var(--bad); border-color: color-mix(in srgb, var(--bad) 50%, var(--line)); }
     .pill.warn { color: var(--warn); border-color: color-mix(in srgb, var(--warn) 50%, var(--line)); }
+
+    /* Capital deployment card (Overview): compact weight bars per book. */
+    .dep-table { width: 100%; font-size: 0.85rem; }
+    .dep-table td, .dep-table th { padding: 0.2rem 0.4rem; border: none; }
+    .dep-bar {
+      display: inline-block; width: 100%; max-width: 320px; height: 0.55rem;
+      background: color-mix(in srgb, var(--line) 60%, var(--panel));
+      border-radius: 999px; overflow: hidden; vertical-align: middle;
+    }
+    .dep-bar i {
+      display: block; height: 100%;
+      background: color-mix(in srgb, var(--accent) 75%, var(--good));
+    }
     .usage-strip {
       display: flex;
       align-items: center;
@@ -1171,6 +1184,10 @@
         <div class="stat mono" id="equity">—</div>
         <div class="muted" id="portfolioMeta"></div>
       </section>
+      <section class="wide" id="deploymentSection">
+        <h2>Capital Deployment <span class="muted" style="font-weight:500;font-size:0.85rem">vs policy: cash 20% aim / 10% floor · sleeves 20% ±5pp</span></h2>
+        <div id="deploymentCard" class="muted">Loading allocation evidence…</div>
+      </section>
       <section>
         <h2>Risk</h2>
         <div id="riskPills"></div>
@@ -1273,7 +1290,7 @@
     <div id="panel-performance" class="tab-panel">
       <section class="full">
         <div class="chart-head">
-          <h2>NAV &amp; native-price diagnostic</h2>
+          <h2>NAV · ex-FX · AUD-restated comparison</h2>
           <div class="chart-periods" id="equityPeriods">
             <button type="button" data-equity-period="1w" onclick="setEquityPeriod('1w')">1W</button>
             <button type="button" data-equity-period="1m" onclick="setEquityPeriod('1m')">1M</button>
@@ -1761,9 +1778,12 @@
       });
     }
 
-    function fmtMoney(v, digits = 2) {
+    const CURRENCY_GLYPHS = { AUD: "A$", USD: "US$", EUR: "€", GBP: "£" };
+
+    function fmtMoney(v, digits = 2, currency = "AUD") {
       if (v == null || !Number.isFinite(Number(v))) return "—";
-      return `$${Number(v).toLocaleString(undefined, { maximumFractionDigits: digits })}`;
+      const glyph = CURRENCY_GLYPHS[String(currency || "AUD").toUpperCase()] || `${String(currency).toUpperCase()} `;
+      return `${glyph}${Number(v).toLocaleString(undefined, { maximumFractionDigits: digits })}`;
     }
 
     /** Ratios (≤ ~1.5 abs) → percent; already-large values left as-is. */
@@ -3128,6 +3148,63 @@
       return blocks.join("");
     }
 
+    /** Overview deployment card: official cash/sleeve deviation evidence.
+     *  Falls back to a policy note when the allocation report cannot verify
+     *  inventory (reason shown, never a made-up number). */
+    async function renderDeploymentCard(portfolio) {
+      const host = document.getElementById("deploymentCard");
+      if (!host) return;
+      const now = new Date();
+      const params = new URLSearchParams({
+        period_start: new Date(now.getTime() - 7 * 24 * 3600 * 1000).toISOString(),
+        period_end: now.toISOString(),
+        max_observation_age_seconds: "1800",
+      });
+      let d;
+      try {
+        d = await fetchJson(`/performance/cash-sleeve-targets?${params}`);
+      } catch (err) {
+        d = { _error: err.message || String(err) };
+      }
+      if (d._error || (d.status && d.status === "UNAVAILABLE")) {
+        host.innerHTML = `<span class="pill warn">allocation evidence unavailable</span>
+          <span class="muted">${esc(d.reason || d._error || "")} — policy still demands cash 20% aim / 10% floor, sleeves ≈20% each.</span>`;
+        return;
+      }
+      const cash = (d.cash && d.cash.latest) || null;
+      const sleeves = d.sleeves || {};
+      const asOf = d.latest_observation && d.latest_observation.as_of;
+      const bar = (pct) => {
+        const n = Number(pct);
+        const w = Math.max(0, Math.min(100, Number.isFinite(n) ? n : 0));
+        return `<span class="dep-bar"><i style="width:${w}%"></i></span>`;
+      };
+      const rowsHtml = [["Cash", cash, true]].concat(
+        ["scalp", "day", "short", "medium"].map((name) => [name, (sleeves[name] || {}).latest, false])
+      ).map(([name, latest, isCash]) => {
+        if (!latest) return `<tr><td class="mono">${esc(name)}</td><td colspan="4" class="muted">no verified mark</td></tr>`;
+        const wpct = Number(latest.weight_pct != null ? latest.weight_pct : latest.current_weight_pct);
+        const dev = Number(latest.deviation_pct_points);
+        const idleRaw = Number(latest.above_target_amount_aud != null ? latest.above_target_amount_aud : latest.uninvested_amount_aud);
+        const idle = Number.isFinite(idleRaw) && idleRaw > 0 ? fmtMoney(idleRaw, 0) : null;
+        const devTxt = Number.isFinite(dev) ? `${dev >= 0 ? "+" : ""}${dev.toFixed(1)}pp` : "—";
+        const devCls = !Number.isFinite(dev) ? "" : (isCash ? (dev > 5 ? "warn" : (dev < -10 ? "bad" : "good")) : (Math.abs(dev) <= 5 ? "good" : (dev < 0 ? "warn" : "")));
+        return `<tr>
+          <td class="mono">${esc(name)}</td>
+          <td>${bar(Number.isFinite(wpct) ? wpct : 0)}</td>
+          <td class="mono">${Number.isFinite(wpct) ? wpct.toFixed(1) + "%" : "—"}</td>
+          <td><span class="pill ${devCls}">${esc(devTxt)}</span></td>
+          <td class="muted">${idle ? `${esc(idle)} ${isCash ? "above aim" : "uninvested"}` : "—"}</td>
+        </tr>`;
+      }).join("");
+      host.innerHTML = `
+        <table class="dep-table">
+          <thead><tr><th>Book</th><th></th><th>Weight</th><th>Dev vs aim</th><th>Amount</th></tr></thead>
+          <tbody>${rowsHtml}</tbody>
+        </table>
+        <div class="muted">${asOf ? `mark ${esc(fmtEt(asOf))} ET` : ""} · coverage ${(Number(d.coverage_ratio || 0) * 100).toFixed(0)}% of window · evidence ${esc(d.status || "")}${d.reason ? ` (${esc(d.reason)})` : ""}</div>`;
+    }
+
     function renderUniverse(u) {
       const meta = document.getElementById("universeMeta");
       const focusEl = document.getElementById("universeFocus");
@@ -3819,7 +3896,7 @@
       renderOverviewOpsStrip(data);
       const p = data.portfolio;
       if (p) {
-        document.getElementById("equity").textContent = `$${Number(p.equity).toLocaleString(undefined, {maximumFractionDigits: 2})}`;
+        document.getElementById("equity").textContent = fmtMoney(p.equity, 2, p.base_currency || "AUD");
         const books = p.venue_books || {};
         const bookBits = Object.keys(books).map((v) => {
           const b = books[v] || {};
@@ -3834,12 +3911,31 @@
           + (bookBits.length ? ` · Books ${bookBits.join(", ")}` : "")
           + (ccyBits.length ? ` · CashFX ${ccyBits.join(", ")}` : "")
           + (p.base_currency ? ` · base ${p.base_currency}` : "");
+        // Policy: cash aims at 20% (soft), 10% is the hard floor. Sitting far
+        // above the aim is uninvested capital, not health.
+        const cashPct = Number(p.cash_pct);
+        const cashEquity = Number(p.equity);
+        let cashPill;
+        if (!Number.isFinite(cashPct)) {
+          cashPill = pill(`Cash —`, "");
+        } else if (cashPct < 10) {
+          cashPill = pill(`Cash ${cashPct.toFixed(1)}% · below floor`, "bad");
+        } else if (cashPct < 14) {
+          cashPill = pill(`Cash ${cashPct.toFixed(1)}% · near floor`, "warn");
+        } else if (cashPct <= 30) {
+          cashPill = pill(`Cash ${cashPct.toFixed(1)}%`, "good");
+        } else {
+          const idle = Number.isFinite(cashEquity) ? Math.max(0, Number(p.cash) - 0.2 * cashEquity) : null;
+          const idleTxt = idle != null ? ` · ≈${fmtMoney(idle, 0)} idle` : "";
+          cashPill = pill(`Cash ${cashPct.toFixed(1)}% · over 20% aim${idleTxt}`, "warn");
+        }
         document.getElementById("riskPills").innerHTML = [
           pill(`DD ${p.drawdown_pct.toFixed(2)}%`, p.drawdown_pct > 5 ? "bad" : "good"),
-          pill(`Cash ${p.cash_pct.toFixed(1)}%`, p.cash_pct < 30 ? "warn" : "good"),
+          cashPill,
           pill(`Pos ${p.open_positions}`, ""),
         ].join(" ");
-        document.getElementById("riskMeta").textContent = `Daily PnL $${Number(p.daily_pnl).toFixed(2)}`;
+        renderDeploymentCard(p);
+        document.getElementById("riskMeta").textContent = `Daily PnL ${fmtMoney(p.daily_pnl, 2, p.base_currency || "AUD")}`;
       }
       renderUniverse(data.universe);
       const usWorkflow = data.market_status?.workflows_by_venue?.US;
@@ -3890,7 +3986,7 @@
           }).join("")
         : `<li class="muted">No runtime pollers</li>`;
       document.getElementById("positions").innerHTML = (data.positions || []).length
-        ? data.positions.map(p => `<tr><td>${p.symbol}</td><td>${p.venue || "US"}</td><td>${p.quantity}</td><td>${Number(p.market_value).toFixed(2)}${p.currency ? " " + p.currency : ""}</td><td>${Number(p.unrealized_pnl).toFixed(2)}</td><td>${p.sector}</td></tr>`).join("")
+        ? data.positions.map(p => `<tr><td>${p.symbol}</td><td>${p.venue || "US"}</td><td>${p.quantity}</td><td>${esc(fmtMoney(p.market_value, 2, p.currency || "AUD"))}</td><td>${esc(fmtMoney(p.unrealized_pnl, 2, p.currency || "AUD"))}</td><td>${p.sector}</td></tr>`).join("")
         : `<tr><td colspan="6" class="muted">None</td></tr>`;
       document.getElementById("orders").innerHTML = (data.open_orders || []).length
         ? data.open_orders.map(o => `<tr><td>${o.symbol}</td><td>${o.side}</td><td>${o.qty}</td><td>${o.status}</td></tr>`).join("")
@@ -3917,9 +4013,9 @@
     }
 
     const EQUITY_BENCHMARKS = [
-      { key: "qqq", name: "QQQ", color: "var(--accent)" },
-      { key: "spy", name: "SPY", color: "var(--muted)" },
-      { key: "iwm", name: "IWM", color: "var(--warn)" },
+      { key: "qqq", audKey: "qqq_aud", name: "QQQ", color: "var(--accent)" },
+      { key: "spy", audKey: "spy_aud", name: "SPY", color: "var(--muted)" },
+      { key: "iwm", audKey: "iwm_aud", name: "IWM", color: "var(--warn)" },
     ];
 
     function equityWindowPct(start, end) {
@@ -3988,18 +4084,33 @@
         ? "daily closes"
         : (data && data.source === "portfolio_snapshots" ? "portfolio snapshots" : "no marks");
       const accountColor = up ? "var(--good)" : "var(--bad)";
+      const deco = data && data.decomposition;
+      const fx = data && data.fx;
+      const exfxPct = deco ? Number(deco.exfx_change_pct) * 100 : null;
+      const fxRestPct = deco ? Number(deco.fx_and_rest_pct) * 100 : null;
+      const fxPct = fx ? Number(fx.change_pct) * 100 : null;
+      const chip = (txt, cls) => `<span class="pill ${cls}">${esc(txt)}</span>`;
+      const decoChips = []
+        .concat(Number.isFinite(fxPct) ? [chip(`USD→AUD ${fxPct >= 0 ? "+" : ""}${fxPct.toFixed(2)}%`, "")] : [])
+        .concat(Number.isFinite(exfxPct) ? [chip(`ex-FX ${exfxPct >= 0 ? "+" : ""}${exfxPct.toFixed(2)}%`, exfxPct >= 0 ? "good" : "bad")] : [])
+        .concat(Number.isFinite(fxRestPct) ? [chip(`FX+rest ${fxRestPct >= 0 ? "+" : ""}${fxRestPct.toFixed(2)}pp`, "warn")] : [])
+        .join(" ");
       const benchByName = {};
       ((data && data.benchmarks) || []).forEach((row) => {
         if (row && row.symbol) benchByName[row.symbol] = row;
       });
       const legend = [
-        `<span><i style="background:${accountColor}"></i>Unadjusted NAV${pctTxt}</span>`,
+        `<span><i style="background:${accountColor}"></i>NAV (A$)${pctTxt}</span>`,
+        `<span><i style="background:${accountColor};opacity:0.7"></i>NAV ex-FX — USD leg at opening FX</span>`,
+        `<span><i style="background:var(--warn)"></i>USD→AUD FX rate</span>`,
         ...EQUITY_BENCHMARKS.map((series) => {
           const row = benchByName[series.name];
-          const bp = row ? Number(row.change_pct) * 100 : null;
+          const useAud = row && Number.isFinite(Number(row.change_pct_aud));
+          const bp = useAud ? Number(row.change_pct_aud) * 100 : (row ? Number(row.change_pct) * 100 : null);
+          const suffix = useAud ? " in A$" : " native price";
           const label = bp == null || !Number.isFinite(bp)
-            ? `${series.name} native price`
-            : `${series.name} native price ${bp >= 0 ? "+" : ""}${bp.toFixed(2)}%`;
+            ? `${series.name}${suffix}`
+            : `${series.name}${suffix} ${bp >= 0 ? "+" : ""}${bp.toFixed(2)}%`;
           return `<span><i style="background:${series.color}"></i>${esc(label)}</span>`;
         }),
       ].join("");
@@ -4007,7 +4118,8 @@
         ? `<span style="color:${accountColor}">${esc(pct == null ? "—" : equitySignedPct(pct))}</span>
            · ${esc(fmtMoney(endEq))} now
            · each line starts at its first available observation
-           <div class="muted">NAV includes external cash flows. ETF lines are native-currency prices, excluding AUD FX and reinvested distributions. These lines do not measure relative investment performance; verified AUD total-return metrics appear below.</div>
+           ${decoChips ? `<div style="margin-top:0.3rem">${decoChips} <span class="muted">window decomposition (endpoint)</span></div>` : ""}
+           <div class="muted">NAV includes external cash flows. ETF lines are restated into AUD at the dated broker FX rate; dividends are not reinvested. NAV ex-FX restates the USD leg at this window's first dated rate, so the gap to NAV is FX repricing. Marks before dated FX evidence (pre 2026-10) are skipped. Time-weighted/verified metrics remain unavailable while external-flow coverage is missing.</div>
            · ${esc(src)}
            <div class="chart-legend">${legend}</div>`
         : "No equity history in this window.";
@@ -4022,10 +4134,23 @@
       const padT = 18;
       const padB = 32;
       const accountRet = equityReturnSeries(pts, "equity");
+      const exfxRet = equityReturnSeries(pts, "exfx");
+      const fxRet = equityReturnSeries(pts, "fx_rate");
       const benchRet = Object.fromEntries(
-        EQUITY_BENCHMARKS.map((series) => [series.key, equityReturnSeries(pts, series.key)])
+        EQUITY_BENCHMARKS.map((series) => {
+          // Prefer the AUD-restated line; fall back to the native quote for
+          // marks predating dated FX evidence.
+          const aud = equityReturnSeries(pts, series.audKey);
+          const hasAud = aud.some((v) => Number.isFinite(v));
+          return [series.key, hasAud ? aud : equityReturnSeries(pts, series.key)];
+        })
       );
       const vals = accountRet.filter((v) => Number.isFinite(v));
+      [exfxRet, fxRet].forEach((ret) => {
+        ret.forEach((v) => {
+          if (Number.isFinite(v)) vals.push(v);
+        });
+      });
       EQUITY_BENCHMARKS.forEach((series) => {
         benchRet[series.key].forEach((v) => {
           if (Number.isFinite(v)) vals.push(v);
@@ -4051,6 +4176,8 @@
           ? `<path d="${d}" fill="none" stroke="${series.color}" stroke-width="1.6" stroke-linejoin="round" stroke-linecap="round"></path>`
           : "";
       }).join("");
+      const exfxPath = equitySeriesPath(exfxRet, xAt, yAt);
+      const fxPath = equitySeriesPath(fxRet, xAt, yAt);
       const zeroLine = min < 0 && max > 0
         ? `<line x1="${padL}" y1="${yAt(0).toFixed(1)}" x2="${w - padR}" y2="${yAt(0).toFixed(1)}" stroke="var(--muted)" stroke-width="1" opacity="0.45"/>`
         : "";
@@ -4068,11 +4195,13 @@
         const label = fmtBne(pts[i].t, { dateOnly });
         return `<text x="${xAt(i).toFixed(1)}" y="${h - 8}" text-anchor="${i === 0 ? "start" : (i === pts.length - 1 ? "end" : "middle")}" fill="var(--muted)" font-size="11" font-family="IBM Plex Mono, monospace">${esc(label)}</text>`;
       }).join("");
-      host.innerHTML = `<svg viewBox="0 0 ${w} ${h}" role="img" aria-label="Unadjusted NAV and native ETF price diagnostic over ${esc(equityChartPeriod)}">
+      host.innerHTML = `<svg viewBox="0 0 ${w} ${h}" role="img" aria-label="NAV, ex-FX NAV, FX rate and AUD-restated ETF comparison over ${esc(equityChartPeriod)}">
         ${yLabels.join("")}
         ${zeroLine}
         <path d="${area}" fill="${accountColor}" opacity="0.12"></path>
         ${benchPaths}
+        ${fxPath ? `<path d="${fxPath}" fill="none" stroke="var(--warn)" stroke-width="1.2" stroke-dasharray="1.5 3" stroke-linecap="round"></path>` : ""}
+        ${exfxPath ? `<path d="${exfxPath}" fill="none" stroke="${accountColor}" stroke-width="1.8" stroke-dasharray="5 3" stroke-linejoin="round" stroke-linecap="round" opacity="0.85"></path>` : ""}
         <path d="${account}" fill="none" stroke="${accountColor}" stroke-width="2.2" stroke-linejoin="round" stroke-linecap="round"></path>
         ${xLabels}
       </svg>`;
@@ -4116,14 +4245,23 @@
         dot.setAttribute("visibility", "visible");
         const lines = [
           `${fmtBne(pts[best].t)}`,
-          `Unadjusted NAV ${fmtMoney(pts[best].equity)} ${equitySignedPct(accountRet[best])}`,
+          `NAV ${fmtMoney(pts[best].equity)} ${equitySignedPct(accountRet[best])}`,
         ];
+        const exfxRaw = pts[best].exfx;
+        if (exfxRaw != null) lines.push(`NAV ex-FX ${fmtMoney(exfxRaw)} ${equitySignedPct(exfxRet[best])}`);
+        const fxRaw = pts[best].fx_rate;
+        if (fxRaw != null) lines.push(`USD→AUD ${Number(fxRaw).toFixed(4)} ${equitySignedPct(fxRet[best])}`);
         EQUITY_BENCHMARKS.forEach((series) => {
-          const rawQuote = pts[best][`${series.key}_px`];
-          const quote = rawQuote == null ? NaN : Number(rawQuote);
+          const audQuote = pts[best][`${series.audKey}_px`];
+          const nativeQuote = pts[best][`${series.key}_px`];
           const ret = equitySignedPct(benchRet[series.key][best]);
-          if (Number.isFinite(quote)) lines.push(`${series.name} native ${quote.toFixed(2)} ${ret}`);
-          else if (ret) lines.push(`${series.name} ${ret}`);
+          if (audQuote != null && Number.isFinite(Number(audQuote))) {
+            lines.push(`${series.name} in A$ ${Number(audQuote).toFixed(2)} ${ret}`);
+          } else if (nativeQuote != null && Number.isFinite(Number(nativeQuote))) {
+            lines.push(`${series.name} native ${Number(nativeQuote).toFixed(2)} ${ret}`);
+          } else if (ret) {
+            lines.push(`${series.name} ${ret}`);
+          }
         });
         label.textContent = "";
         lines.forEach((line, i) => {
@@ -4276,8 +4414,8 @@
       const posRows = positions.length
         ? positions.slice(0, 20).map((p) => `<tr>
             <td>${esc(p.symbol)}</td><td>${esc(p.side || "—")}</td>
-            <td>${esc(fmtNum(p.quantity, 4))}</td><td>${esc(fmtMoney(p.market_value))}</td>
-            <td>${esc(fmtMoney(p.cost_basis))}</td></tr>`).join("")
+            <td>${esc(fmtNum(p.quantity, 4))}</td><td>${esc(fmtMoney(p.market_value, 2, p.currency || "AUD"))}</td>
+            <td>${esc(fmtMoney(p.cost_basis, 2, p.currency || "AUD"))}</td></tr>`).join("")
         : "";
       renderMount("perfPortfolio", `
         ${kpiGrid([
