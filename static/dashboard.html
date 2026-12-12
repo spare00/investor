@@ -1155,11 +1155,10 @@
     </div>
     <div class="agent-lamps" id="agentLamps" aria-label="Six agent status"></div>
   </div>
-  <nav class="tabs" id="tabs">
-    <button class="tab active" data-tab="overview">Overview</button>
+  <nav class="tabs" id="tabs" role="tablist" aria-label="Dashboard sections">
+    <button class="tab active" data-tab="overview" role="tab" aria-selected="true">Overview</button>
     <button class="tab" data-tab="office">Office</button>
     <button class="tab" data-tab="briefing">Briefing</button>
-    <button class="tab" data-tab="picks">Picks</button>
     <button class="tab" data-tab="performance">Performance</button>
     <button class="tab" data-tab="agents">Agents</button>
     <button class="tab" data-tab="operations">Operations</button>
@@ -1198,6 +1197,10 @@
         <div id="cio" class="muted">No decisions yet.</div>
       </section>
       <section class="wide">
+        <h2>Recent News <span class="muted" style="font-weight:500;font-size:0.85rem">IBKR wires · Briefing.com / Dow Jones</span></h2>
+        <ul id="news"><li class="muted">None</li></ul>
+      </section>
+      <section class="wide">
         <h2>Positions</h2>
         <table>
           <thead><tr><th>Symbol</th><th>Venue</th><th>Qty</th><th>Value</th><th>uPnL</th><th>Sector</th></tr></thead>
@@ -1221,12 +1224,9 @@
         <h2>Universe <button id="btnUniverse" type="button" style="float:right;font-size:0.8rem;padding:0.25rem 0.55rem" onclick="refreshUniverseNow()">Refresh</button></h2>
         <div id="universeMeta" class="muted">Loading…</div>
         <div id="universeBook" style="margin-top:0.5rem"></div>
-        <div id="universeOutcomes" style="margin-top:0.5rem"></div>
-        <div id="universePaused" style="margin-top:0.5rem"></div>
         <div id="universeFocus" style="margin-top:0.5rem"></div>
         <div id="selloffWatch" class="muted" style="margin-top:0.5rem"></div>
-        <div id="universeRoster" class="universe-roster" style="margin-top:0.5rem"></div>
-        <div class="muted" style="margin-top:0.45rem">Full roster + horizon book → Operations tab</div>
+        <div class="muted" style="margin-top:0.45rem">Outcomes, paused names, full roster + horizon book → Operations tab</div>
       </section>
     </div>
 
@@ -1259,12 +1259,8 @@
         </div>
         <div id="briefingBody" class="muted">Open this tab to load today’s agent materials for the CIO.</div>
       </section>
-    </div>
-
-    <div id="panel-picks" class="tab-panel">
       <section class="full">
-        <h2>Picks</h2>
-        <p class="muted" style="margin:-0.15rem 0 0.75rem">Selected vs rejected names — one line each, not the full briefing.</p>
+        <h2>Picks <span class="muted" style="font-weight:500;font-size:0.85rem">selected vs rejected names — one line each, not the full briefing</span></h2>
         <div class="briefing-toolbar">
           <label class="muted" for="picksVenue">Book</label>
           <select id="picksVenue">
@@ -1401,6 +1397,8 @@
       </section>
       <section class="wide">
         <h2>Universe roster</h2>
+        <div id="universePaused" style="margin-bottom:0.5rem"></div>
+        <div id="universeOutcomes" style="margin-bottom:0.5rem"></div>
         <div id="universeRosterFull" class="universe-roster muted">Loading…</div>
       </section>
       <section class="wide">
@@ -1408,10 +1406,6 @@
         <div id="universeByHorizon" class="muted">Loading…</div>
       </section>
       <section class="wide">
-        <h2>Recent News</h2>
-        <ul id="news"><li class="muted">None</li></ul>
-      </section>
-      <section>
         <h2>System Errors</h2>
         <ul id="errors"><li class="muted">None</li></ul>
       </section>
@@ -1667,16 +1661,25 @@
     }
 
     function showTab(name) {
-      document.querySelectorAll(".tab").forEach(t => t.classList.toggle("active", t.dataset.tab === name));
-      document.querySelectorAll(".tab-panel").forEach(p => p.classList.toggle("active", p.id === `panel-${name}`));
+      document.querySelectorAll(".tab").forEach(t => {
+        const active = t.dataset.tab === name;
+        t.classList.toggle("active", active);
+        t.setAttribute("role", "tab");
+        t.setAttribute("aria-selected", active ? "true" : "false");
+        t.setAttribute("tabindex", active ? "0" : "-1");
+      });
+      document.querySelectorAll(".tab-panel").forEach(p => {
+        const active = p.id === `panel-${name}`;
+        p.classList.toggle("active", active);
+        p.setAttribute("role", "tabpanel");
+        p.setAttribute("aria-hidden", active ? "false" : "true");
+      });
       if (name === "overview") {
         const jobsEl = document.getElementById("sessionJobs");
         scrollRowWithin(jobsEl, jobsEl && jobsEl.querySelector("tr.row-current"));
       }
       if (name === "briefing") {
         refreshBriefing().catch(() => {});
-      }
-      if (name === "picks") {
         refreshPicks().catch(() => {});
       }
       if (name === "office") {
@@ -3906,8 +3909,12 @@
         }).filter(Boolean);
         const ccy = p.cash_by_currency || {};
         const ccyBits = Object.keys(ccy).map((c) => `${c} ${Number(ccy[c]).toFixed(0)}`);
+        const dayPct = Number(p.nav_day_change_pct);
+        const dayTxt = p.nav_day_change_pct != null && Number.isFinite(dayPct)
+          ? `Today (UTC) ${dayPct >= 0 ? "+" : ""}${dayPct.toFixed(2)}%`
+          : `Day PnL ${p.daily_pnl_pct.toFixed(2)}%`;
         document.getElementById("portfolioMeta").textContent =
-          `Cash ${p.cash_pct.toFixed(1)}% · Gross ${p.gross_exposure_pct.toFixed(1)}% · Day PnL ${p.daily_pnl_pct.toFixed(2)}%`
+          `Cash ${p.cash_pct.toFixed(1)}% · Gross ${p.gross_exposure_pct.toFixed(1)}% · ${dayTxt}`
           + (bookBits.length ? ` · Books ${bookBits.join(", ")}` : "")
           + (ccyBits.length ? ` · CashFX ${ccyBits.join(", ")}` : "")
           + (p.base_currency ? ` · base ${p.base_currency}` : "");
@@ -3935,7 +3942,11 @@
           pill(`Pos ${p.open_positions}`, ""),
         ].join(" ");
         renderDeploymentCard(p);
-        document.getElementById("riskMeta").textContent = `Daily PnL ${fmtMoney(p.daily_pnl, 2, p.base_currency || "AUD")}`;
+        const dayAmt = Number(p.nav_day_change);
+        const dayAmtTxt = p.nav_day_change != null && Number.isFinite(dayAmt)
+          ? `Today (UTC) ${fmtMoney(dayAmt, 2, p.base_currency || "AUD")}`
+          : `Daily PnL ${fmtMoney(p.daily_pnl, 2, p.base_currency || "AUD")}`;
+        document.getElementById("riskMeta").textContent = dayAmtTxt;
       }
       renderUniverse(data.universe);
       const usWorkflow = data.market_status?.workflows_by_venue?.US;
@@ -4430,11 +4441,25 @@
         ${dataTable(["Symbol", "Side", "Qty", "Mkt value", "Cost"], posRows)}
         ${rawBlock(portfolio)}`);
 
+      const unverifiable = [
+        returns.time_weighted_return,
+        returns.excess_return,
+        returns.active_return,
+        returns.external_flow_adjustment,
+      ].filter((m) => m && String(m.status || "").toUpperCase() === "UNAVAILABLE");
+      const returnsBanner = unverifiable.length
+        ? `<p class="muted" style="margin:0 0 0.5rem"><span class="pill warn">unverified</span>
+           Time-weighted and flow-adjusted figures need IBKR statement reconciliation
+           (external cash flows, interest, FX, fees) that is not ingested yet — the numbers below are
+           unadjusted diagnostics, not verified total-return metrics.</p>`
+        : "";
       renderMount("perfReturns", `
+        ${returnsBanner}
         ${kpiGrid([
           kpiFromMetric("TWR", returns.time_weighted_return, { format: "pct", higherGood: true }),
           kpiFromMetric("Excess", returns.excess_return, { format: "pct", higherGood: true }),
           kpiFromMetric("Active", returns.active_return, { format: "pct", higherGood: true }),
+          kpiFromMetric("NAV (unadj.)", returns.unadjusted_nav_return, { format: "pct", higherGood: true }),
           kpiCard("Observations", fmtNum(returns.observation_count, 0)),
         ])}
         ${rawBlock(returns)}`);
@@ -4563,10 +4588,20 @@
       };
       const currencyBooks = trades.by_currency || {};
       const currencyKeys = Object.keys(currencyBooks).sort();
-      const tradeBody = currencyKeys.length
-        ? `<div class="muted">${esc(trades.currency_note || "")}</div>` +
-          currencyKeys.map((ccy) => tradeBookHtml(currencyBooks[ccy], ccy)).join("")
-        : tradeBookHtml(trades, "Trades");
+      const adjPills = (trades.unobserved_adjustments || [])
+        .map((a) => pill(`no ${String(a).replaceAll("_", " ")}`, "warn"))
+        .join(" ");
+      const basisPill = trades.unknown_basis_count
+        ? pill(`${fmtNum(trades.unknown_basis_count, 0)} unknown-basis closes`, "warn")
+        : "";
+      const trustStrip = `<div style="margin:0 0 0.55rem">${pill(`ledger: ${esc(trades.unit || "execution_fifo")}`, "")}
+        ${basisPill} ${adjPills}
+        <span class="muted">per-currency books — not mixed, FX/dividends/transfers unobserved</span></div>`;
+      const tradeBody = trustStrip +
+        (currencyKeys.length
+          ? `<div class="muted">${esc(trades.currency_note || "")}</div>` +
+            currencyKeys.map((ccy) => tradeBookHtml(currencyBooks[ccy], ccy)).join("")
+          : tradeBookHtml(trades, "Trades"));
       renderMount("perfTrades", `${tradeBody}${rawBlock(trades)}`);
 
       const strategies = feedback.by_strategy || [];

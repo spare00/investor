@@ -146,7 +146,9 @@ def test_dashboard_routes_exist() -> None:
             dash = client.get("/dashboard")
             assert dash.status_code == 200
             assert b"Investor Ops" in dash.content
-            assert b'data-tab="picks"' in dash.content
+            # Picks merged into Briefing; the standalone tab no longer exists.
+            assert b'data-tab="picks"' not in dash.content
+            assert b'data-tab="briefing"' in dash.content
             assert b'data-tab="office"' in dash.content
             assert b"officeFloor" in dash.content
             assert b"office-stage" in dash.content
@@ -228,6 +230,59 @@ def test_dashboard_routes_exist() -> None:
             picks = client.get("/dashboard/picks")
             assert picks.status_code == 200, picks.text
             assert "rows" in picks.json()
+            # Money layer: base-currency glyphs, deployment card data keys,
+            # today's measured NAV window, and the FX anatomy hooks.
+            assert b"A$" in dash.content
+            assert b"US$" in dash.content
+            assert b"deploymentCard" in dash.content
+            assert b"nav_day_change_pct" in dash.content
+            async def _seed_snapshots() -> None:
+                from datetime import UTC, datetime, timedelta
+                from uuid import uuid4
+
+                from app.models import PortfolioSnapshot
+
+                async with factory() as s2:
+                    now = datetime.now(UTC)
+                    s2.add(
+                        PortfolioSnapshot(
+                            id=uuid4(),
+                            as_of=now - timedelta(hours=1),
+                            equity=1000.0,
+                            cash=900.0,
+                            cash_pct=90.0,
+                            gross_exposure_pct=10.0,
+                            daily_pnl=0.0,
+                            daily_pnl_pct=0.0,
+                            drawdown_pct=0.0,
+                            peak_equity=1000.0,
+                            open_positions=0,
+                            payload={},
+                        )
+                    )
+                    s2.add(
+                        PortfolioSnapshot(
+                            id=uuid4(),
+                            as_of=now,
+                            equity=1005.0,
+                            cash=905.0,
+                            cash_pct=90.05,
+                            gross_exposure_pct=10.0,
+                            daily_pnl=0.0,
+                            daily_pnl_pct=0.0,
+                            drawdown_pct=0.0,
+                            peak_equity=1005.0,
+                            open_positions=0,
+                            payload={},
+                        )
+                    )
+                    await s2.commit()
+
+            asyncio.run(_seed_snapshots())
+            body2 = client.get("/dashboard/summary").json()
+            assert body2["portfolio"]["nav_day_change"] == 5.0
+            assert body2["portfolio"]["nav_day_change_pct"] == pytest.approx(0.5, abs=0.01)
+            assert body2["portfolio"]["nav_day_base_as_of"]
             assert "counts" in picks.json()
             assert "timeout_cap_seconds" in body["committee_watch"]
             gossip = client.get("/dashboard/office-gossip")

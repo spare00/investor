@@ -343,6 +343,31 @@ async def dashboard_summary(session: AsyncSession = Depends(get_db_session)) -> 
         )
     ).scalar_one_or_none()
 
+    # Today's NAV move vs the first mark of the UTC day. The snapshot writer
+    # only records broker-reported daily PnL when the broker supplies
+    # last_equity, which it does not — so the top-line day figure on the
+    # dashboard is this measured window, labelled by its UTC convention.
+    first_of_day = None
+    if snap is not None:
+        day_start = snap.as_of.replace(hour=0, minute=0, second=0, microsecond=0)
+        first_of_day = (
+            await session.execute(
+                select(PortfolioSnapshot.as_of, PortfolioSnapshot.equity)
+                .where(PortfolioSnapshot.as_of >= day_start)
+                .order_by(PortfolioSnapshot.as_of)
+                .limit(1)
+            )
+        ).first()
+    nav_day_change = None
+    nav_day_change_pct = None
+    nav_day_base_as_of = None
+    if first_of_day is not None and snap is not None:
+        base_equity = float(first_of_day[1] or 0.0)
+        if base_equity > 0:
+            nav_day_change = float(snap.equity) - base_equity
+            nav_day_change_pct = (float(snap.equity) / base_equity - 1.0) * 100.0
+            nav_day_base_as_of = first_of_day[0].isoformat()
+
     positions = list((await session.execute(select(Position))).scalars().all())
     open_orders = list(
         (
@@ -946,6 +971,9 @@ async def dashboard_summary(session: AsyncSession = Depends(get_db_session)) -> 
             "gross_exposure_pct": snap.gross_exposure_pct,
             "daily_pnl": snap.daily_pnl,
             "daily_pnl_pct": snap.daily_pnl_pct,
+            "nav_day_change": nav_day_change,
+            "nav_day_change_pct": nav_day_change_pct,
+            "nav_day_base_as_of": nav_day_base_as_of,
             "drawdown_pct": snap.drawdown_pct,
             "open_positions": snap.open_positions,
             "base_currency": (snap.payload or {}).get("base_currency"),

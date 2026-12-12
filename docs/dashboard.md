@@ -9,8 +9,9 @@
 
 | Tab | Data sources | UI |
 |-----|----------------|-----|
-| Overview | `/dashboard/summary`, `/performance/cash-sleeve-targets` | Session, portfolio, **capital deployment vs policy (cash 20% aim / 10% floor, sleeves 20% ±5pp)**, risk, CIO, positions/orders, jobs, compact universe + ops strip (hard/force/alerts) |
+| Overview | `/dashboard/summary`, `/performance/cash-sleeve-targets` | Session, portfolio, **capital deployment vs policy (cash 20% aim / 10% floor, sleeves 20% ±5pp)**, risk, CIO, **recent IBKR news**, positions/orders, jobs, compact universe + ops strip (hard/force/alerts) |
 | Office | `/dashboard/summary`, `GET /dashboard/office-gossip` | Idle wander vs live-job sit/type. Staff speak short role-thoughts from the live book (local LLM, skipped while the committee holds the GPU; deterministic fallback otherwise) |
+| Briefing | `/dashboard/briefing`, `/dashboard/picks` | Daily CIO briefing **plus the pick ledger** (selected vs rejected, one line each) |
 | Performance | `/performance/*` | NAV / **ex-FX NAV and FX rate from `/performance/equity-curve` (endpoint decomposition: total vs ex-FX vs FX+rest)**, returns / risk / drawdown / trades |
 | Agents | `/performance/agents`, `/calibration`, `/decisions` | Attribution KPIs, horizon/agent slices, decision evals with `summary.by_horizon` |
 | Operations | `/dashboard/summary` + `/operations/*` | Monitor, force-close, settlement/recon/overnight, recovery, alerts, LLM budget, universe horizons, ops KPIs |
@@ -40,6 +41,20 @@ account's base currency (`A$` for AUD, per-row `US$` for USD positions) —
 there is no bare `$`. The equity chart restates USD ETF prices into AUD at
 the dated broker FX rate and overlays the ex-FX NAV series; the window
 decomposition (total / ex-FX / FX+rest) appears as chips under the total.
+The overview day figure is the measured NAV move since the first mark of the
+UTC day (labelled `Today (UTC)`); broker-reported daily PnL is only shown
+when the broker supplied it.
+
+## Data-integrity labels
+
+- **Performance → Returns** carries an *unverified* banner whenever TWR /
+  flow-adjusted metrics lack statement reconciliation, and the `NAV (unadj.)`
+  card is the diagnostic number.
+- **Performance → Trade Metrics** leads with the ledger badge
+  (`execution_fifo`), unknown-basis close count, and *no dividend / split /
+  FX / cash-transfer* pills: per-currency books that are never mixed.
+- Overview's universe section stays a summary; outcomes, paused names and
+  the full roster live on the Operations tab.
 
 ## Safety
 
