@@ -64,3 +64,52 @@ def test_downsample_keeps_ends_and_cap() -> None:
     assert out[0] == points[0]
     assert out[-1] == points[-1]
     assert out == sorted(out, key=lambda row: row[0])
+
+
+def test_downsample_indices_stay_row_aligned_with_equity() -> None:
+    from app.performance.equity_chart import downsample_indices
+
+    idx = downsample_indices(1000, max_points=240)
+    assert len(idx) <= 240 and idx[0] == 0 and idx[-1] == 999
+    assert idx == sorted(set(idx))
+    t0 = datetime(2026, 1, 1, tzinfo=UTC)
+    points = [(t0 + timedelta(minutes=i), 100.0 + i) for i in range(1000)]
+    assert [points[i] for i in idx] == downsample_equity(points, max_points=240)
+    assert downsample_indices(5, max_points=240) == [0, 1, 2, 3, 4]
+
+
+def test_exfx_restates_usd_leg_at_the_first_dated_rate() -> None:
+    from app.performance.equity_chart import exfx_series
+
+    t0 = datetime(2026, 1, 1, tzinfo=UTC)
+    sampled = [
+        (t0, 1_000_000.0),
+        (t0 + timedelta(days=1), 1_010_000.0),
+        (t0 + timedelta(days=2), 1_005_000.0),
+    ]
+    # USD leg of 600k repriced at the window's first rate when FX moves.
+    usd = [600_000.0, 600_000.0, 600_000.0]
+    rates = [1.40, 1.45, 1.43]
+    out = exfx_series(sampled, usd, rates)
+    assert out[0] == pytest.approx(1_000_000.0)  # base rate → unchanged
+    assert out[1] == pytest.approx(1_010_000.0 - 600_000.0 * 0.05)
+    assert out[2] == pytest.approx(1_005_000.0 - 600_000.0 * 0.03)
+
+
+def test_exfx_skips_undated_marks_instead_of_guessing() -> None:
+    from app.performance.equity_chart import exfx_series
+
+    t0 = datetime(2026, 1, 1, tzinfo=UTC)
+    sampled = [
+        (t0, 900_000.0),  # pre-evidence snapshot: no rate, no currency split
+        (t0 + timedelta(days=1), 1_000_000.0),
+        (t0 + timedelta(days=2), 1_020_000.0),
+    ]
+    usd = [None, 600_000.0, 600_000.0]
+    rates = [None, 1.40, 1.44]
+    out = exfx_series(sampled, usd, rates)
+    assert out[0] is None
+    assert out[1] == pytest.approx(1_000_000.0)
+    assert out[2] == pytest.approx(1_020_000.0 - 600_000.0 * 0.04)
+    # No dated rate anywhere → nothing to restate.
+    assert exfx_series(sampled, usd, [None, None, None]) == [None] * 3

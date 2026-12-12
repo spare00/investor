@@ -92,6 +92,58 @@ def rebase_prices_to_equity(
     return [None if px is None else start_equity * (px / base) for px in aligned]
 
 
+def downsample_indices(count: int, *, max_points: int = 240) -> list[int]:
+    """Stride indices into ``count`` rows, first and last always included.
+
+    Mirrors ``downsample_equity``'s selection so sibling columns (FX rate,
+    USD assets) stay row-aligned with the equity sample.
+    """
+    cap = max(2, int(max_points))
+    if count <= cap:
+        return list(range(count))
+    step = (count - 1) / (cap - 1)
+    out: list[int] = []
+    last_idx = -1
+    for i in range(cap):
+        idx = int(round(i * step))
+        if idx <= last_idx:
+            continue
+        if idx >= count:
+            idx = count - 1
+        out.append(idx)
+        last_idx = idx
+    if out[-1] != count - 1:
+        out[-1] = count - 1
+    return out
+
+
+def exfx_series(
+    sampled: list[tuple[datetime, float]],
+    usd_assets: list[float | None],
+    rates: list[float | None],
+) -> list[float | None]:
+    """NAV with the USD leg restated at the window's first observed FX rate.
+
+    ``exfx(t) = equity(t) − usd_assets(t) × (rate(t) − base_rate)``: the change
+    in this series over the window is the account's move in constant currency,
+    an endpoint diagnostic in the convention of the 2026-11/12 reviews. Marks
+    missing either input stay ``None`` — pre-2026-10 snapshots carry no dated
+    FX or currency-split evidence and are never guessed.
+    """
+    if not sampled:
+        return []
+    base_rate = next((r for r in rates if r is not None and r > 0), None)
+    if base_rate is None:
+        return [None] * len(sampled)
+    out: list[float | None] = []
+    for (_ts, equity), usd, rate in zip(sampled, usd_assets, rates, strict=False):
+        if usd is None or rate is None or not (rate > 0):
+            out.append(None)
+            continue
+        out.append(float(equity) - float(usd) * (float(rate) - float(base_rate)))
+    return out
+
+
 def downsample_equity(
     points: list[tuple[datetime, float]],
     *,

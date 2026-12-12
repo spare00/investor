@@ -13,10 +13,11 @@ from math import isfinite, prod
 from typing import Any
 from uuid import UUID, uuid4
 
-from sqlalchemy import delete, desc, select
+from sqlalchemy import delete, desc, select, text
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.config import Settings, get_settings
+from app.core.logging import get_logger
 from app.intraday.fills import load_fill_records
 from app.intraday.pnl import reconstruct_fifo
 from app.models import (
@@ -85,6 +86,8 @@ from app.performance.valuation_store import (
 
 RUN_PAYLOAD_SCHEMA = "performance_run_result"
 RUN_PAYLOAD_SCHEMA_VERSION = 2
+
+logger = get_logger(__name__)
 
 
 def _json_key(key: Any) -> str:
@@ -453,6 +456,7 @@ class PerformanceService:
             CHART_BENCHMARKS,
             chart_window,
             downsample_equity,
+            exfx_series,
             prices_at_marks,
         )
 
@@ -472,6 +476,11 @@ class PerformanceService:
         source = "portfolio_snapshots" if snap_count else ("daily_performance" if curve else "none")
         raw_n = len(curve)
         sampled = downsample_equity(curve, max_points=240)
+        fx_rows, usd_rows = await self._fx_and_usd_asset_rows(start, end)
+        # Latest dated FX / USD-asset evidence at or before each sample mark.
+        rates = prices_at_marks(sampled, fx_rows)
+        usd_assets = prices_at_marks(sampled, usd_rows)
+        exfx = exfx_series(sampled, usd_assets, rates)
         marks = await self._benchmark_marks(start, end, CHART_BENCHMARKS)
         quotes = {
             symbol: prices_at_marks(sampled, marks.get(symbol) or []) for symbol in CHART_BENCHMARKS
@@ -482,6 +491,12 @@ class PerformanceService:
                 "t": _as_utc(ts).isoformat(),
                 "equity": round(float(value), 2),
             }
+            rate_here = rates[idx]
+            if rate_here is not None:
+                row["fx_rate"] = round(float(rate_here), 7)
+            exfx_here = exfx[idx]
+            if exfx_here is not None:
+                row["exfx"] = round(float(exfx_here), 2)
             for symbol in CHART_BENCHMARKS:
                 price = quotes[symbol][idx]
                 if price is None:
@@ -489,6 +504,11 @@ class PerformanceService:
                 key = symbol.lower()
                 row[key] = round(float(price), 2)
                 row[f"{key}_px"] = round(float(price), 2)
+                # Restate the USD quote into AUD at the dated broker rate so
+                # the chart compares the account in its own currency.
+                if rate_here is not None:
+                    row[f"{key}_aud"] = round(float(price) * float(rate_here), 2)
+                    row[f"{key}_aud_px"] = row[f"{key}_aud"]
             points.append(row)
         start_eq = points[0]["equity"] if points else None
         end_eq = points[-1]["equity"] if points else None
@@ -500,15 +520,50 @@ class PerformanceService:
                 change_pct = round((end_eq - start_eq) / start_eq, 6)
         benchmarks = []
         for symbol in CHART_BENCHMARKS:
-            levels = [row[symbol.lower()] for row in points if row.get(symbol.lower()) is not None]
+            key = symbol.lower()
+            levels = [row[key] for row in points if row.get(key) is not None]
+            aud_levels = [row[f"{key}_aud"] for row in points if row.get(f"{key}_aud") is not None]
             if len(levels) < 2 or not levels[0]:
                 continue
-            benchmarks.append(
-                {
-                    "symbol": symbol,
-                    "change_pct": round((levels[-1] - levels[0]) / levels[0], 6),
-                }
-            )
+            entry: dict[str, Any] = {
+                "symbol": symbol,
+                "currency": "USD",
+                "change_pct": round((levels[-1] - levels[0]) / levels[0], 6),
+            }
+            if len(aud_levels) >= 2 and aud_levels[0]:
+                entry["change_pct_aud"] = round((aud_levels[-1] - aud_levels[0]) / aud_levels[0], 6)
+            benchmarks.append(entry)
+        fx = None
+        seen_rates = [r for r in rates if r is not None]
+        if seen_rates:
+            first_rate = seen_rates[0]
+            last_rate = seen_rates[-1]
+            fx = {
+                "pair": "USD/AUD",
+                "start_rate": round(float(first_rate), 7),
+                "end_rate": round(float(last_rate), 7),
+                "change_pct": round((last_rate - first_rate) / first_rate, 6) if first_rate else None,
+            }
+        decomposition = None
+        exfx_seen = [v for v in exfx if v is not None]
+        if len(exfx_seen) >= 2 and exfx_seen[0]:
+            exfx_change_pct = round((exfx_seen[-1] - exfx_seen[0]) / exfx_seen[0], 6)
+            total_pct = change_pct if change_pct is not None else 0.0
+            decomposition = {
+                "basis": "endpoint_exfx_diagnostic",
+                "fx_base_rate": fx["start_rate"] if fx else None,
+                "nav_change_pct": total_pct,
+                "exfx_change_pct": exfx_change_pct,
+                # Endpoint convention: everything the NAV moved that the
+                # constant-currency view did not — FX repricing plus
+                # non-USD-denominated accrual. Not intraperiod attribution.
+                "fx_and_rest_pct": round(total_pct - exfx_change_pct, 6),
+                "note": (
+                    "ex-FX restates the USD leg at the window's first dated "
+                    "broker FX rate; marks without dated FX/currency evidence "
+                    "are skipped, and intraperiod flows are not attributed"
+                ),
+            }
         return {
             "period": str(period or "").strip().lower(),
             "start": start.isoformat(),
@@ -521,7 +576,57 @@ class PerformanceService:
             "change": change,
             "change_pct": change_pct,
             "benchmarks": benchmarks,
+            "fx": fx,
+            "decomposition": decomposition,
         }
+
+    async def _fx_and_usd_asset_rows(
+        self, start: datetime, end: datetime
+    ) -> tuple[list[tuple[datetime, float]], list[tuple[datetime, float]]]:
+        """Dated broker FX rate and USD-asset totals per snapshot, in window.
+
+        Scalar extraction stays in Postgres: payload bodies never cross the
+        wire. Pre-2026-10 snapshots carry no dated evidence and yield NULL —
+        later marks fall back naturally via the latest-at-or-before alignment.
+        """
+        sql = text(
+            """
+            SELECT as_of,
+                   COALESCE(
+                       (payload->'account'->'cash_by_currency'->>'USD')::numeric,
+                       0
+                   )
+                   + COALESCE((
+                       SELECT sum((pos->>'market_value')::numeric)
+                       FROM jsonb_array_elements(payload->'positions') pos
+                       WHERE pos->>'currency' = 'USD'
+                   ), 0) AS usd_assets,
+                   (
+                       SELECT (rate_row->>'value')::numeric
+                       FROM jsonb_array_elements(payload->'account'->'raw_account_values') rate_row
+                       WHERE rate_row->>'tag' = 'ExchangeRate'
+                         AND rate_row->>'currency' = 'USD'
+                       LIMIT 1
+                   ) AS rate
+            FROM portfolio_snapshots
+            WHERE as_of >= :start AND as_of <= :end
+            ORDER BY as_of
+            """
+        )
+        try:
+            result = await self.session.execute(sql, {"start": _as_utc(start), "end": _as_utc(end)})
+        except Exception:  # noqa: BLE001 — FX anatomy is diagnostic, never fatal
+            logger.exception("equity_chart_fx_rows_failed")
+            return [], []
+        fx_rows: list[tuple[datetime, float]] = []
+        usd_rows: list[tuple[datetime, float]] = []
+        for as_of, usd_assets, rate in result.all():
+            moment = _as_utc(as_of)
+            if rate is not None and float(rate) > 0:
+                fx_rows.append((moment, float(rate)))
+            if usd_assets is not None and float(usd_assets) >= 0:
+                usd_rows.append((moment, float(usd_assets)))
+        return fx_rows, usd_rows
 
     async def _benchmark_marks(
         self,
