@@ -6,7 +6,12 @@ import hashlib
 import re
 from datetime import UTC, datetime, timedelta
 
-from app.canonical.models import CanonicalNewsEventCluster, CanonicalNewsItem, Provenance
+from app.canonical.models import (
+    CanonicalNewsEventCluster,
+    CanonicalNewsItem,
+    DataQualityBreakdown,
+    Provenance,
+)
 from app.services.data_quality import normalize_headline
 
 
@@ -104,11 +109,18 @@ def cluster_news(
 
 def _mark_dup(item: CanonicalNewsItem, method: str) -> CanonicalNewsItem:
     data = item.model_dump()
-    q = data.get("quality") or {}
-    issues = list(q.get("issues") or [])
+    issues = list((item.quality and item.quality.issues) or [])
     issues.append(f"duplicate:{method}")
-    q["issues"] = issues
-    data["quality"] = q
+    # A duplicate carries at most the legacy normalize score for duplicates
+    # (min(quality, 0.2)); items that never had a scored breakdown still get
+    # an honest one instead of a half-built dict that fails validation.
+    overall = 0.2
+    if item.quality is not None:
+        overall = min(float(item.quality.overall), 0.2)
+    quality = DataQualityBreakdown.model_validate(
+        {**(item.quality.model_dump() if item.quality else {}), "overall": overall, "issues": issues}
+    )
+    data["quality"] = quality.model_dump()
     return CanonicalNewsItem.model_validate(data)
 
 
