@@ -458,6 +458,7 @@ class PerformanceService:
             downsample_equity,
             exfx_series,
             prices_at_marks,
+            restated_rates,
         )
 
         now = datetime.now(UTC)
@@ -481,6 +482,9 @@ class PerformanceService:
         rates = prices_at_marks(sampled, fx_rows)
         usd_assets = prices_at_marks(sampled, usd_rows)
         exfx = exfx_series(sampled, usd_assets, rates)
+        # Benchmark restatement uses the dated rate where evidence exists and
+        # freezes at the first dated rate backward so the lines span the window.
+        bench_rates = restated_rates(rates)
         marks = await self._benchmark_marks(start, end, CHART_BENCHMARKS)
         quotes = {
             symbol: prices_at_marks(sampled, marks.get(symbol) or []) for symbol in CHART_BENCHMARKS
@@ -505,9 +509,11 @@ class PerformanceService:
                 row[key] = round(float(price), 2)
                 row[f"{key}_px"] = round(float(price), 2)
                 # Restate the USD quote into AUD at the dated broker rate so
-                # the chart compares the account in its own currency.
-                if rate_here is not None:
-                    row[f"{key}_aud"] = round(float(price) * float(rate_here), 2)
+                # the chart compares the account in its own currency; before
+                # dated FX evidence the rate freezes at the window's first
+                # dated print (disclosed on the chart).
+                if bench_rates[idx] is not None:
+                    row[f"{key}_aud"] = round(float(price) * float(bench_rates[idx]), 2)
                     row[f"{key}_aud_px"] = row[f"{key}_aud"]
             points.append(row)
         start_eq = points[0]["equity"] if points else None

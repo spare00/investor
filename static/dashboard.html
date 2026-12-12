@@ -4127,10 +4127,9 @@
       ].join("");
       meta.innerHTML = pts.length
         ? `<span style="color:${accountColor}">${esc(pct == null ? "—" : equitySignedPct(pct))}</span>
-           · ${esc(fmtMoney(endEq))} now
            · each line starts at its first available observation
            ${decoChips ? `<div style="margin-top:0.3rem">${decoChips} <span class="muted">window decomposition (endpoint)</span></div>` : ""}
-           <div class="muted">NAV includes external cash flows. ETF lines are restated into AUD at the dated broker FX rate; dividends are not reinvested. NAV ex-FX restates the USD leg at this window's first dated rate, so the gap to NAV is FX repricing. Marks before dated FX evidence (pre 2026-10) are skipped. Time-weighted/verified metrics remain unavailable while external-flow coverage is missing.</div>
+           <div class="muted">Percent-trend view: NAV includes external cash flows. ETF lines are restated into AUD at the dated broker FX rate; before dated FX evidence (pre 2026-10) the rate freezes at this window's first dated print. NAV ex-FX restates the USD leg at that same first rate — the gap to NAV is FX repricing.</div>
            · ${esc(src)}
            <div class="chart-legend">${legend}</div>`
         : "No equity history in this window.";
@@ -4256,12 +4255,12 @@
         dot.setAttribute("visibility", "visible");
         const lines = [
           `${fmtBne(pts[best].t)}`,
-          `NAV ${fmtMoney(pts[best].equity)} ${equitySignedPct(accountRet[best])}`,
+          `NAV ${equitySignedPct(accountRet[best])}`,
         ];
         const exfxRaw = pts[best].exfx;
-        if (exfxRaw != null) lines.push(`NAV ex-FX ${fmtMoney(exfxRaw)} ${equitySignedPct(exfxRet[best])}`);
+        if (exfxRaw != null) lines.push(`NAV ex-FX ${equitySignedPct(exfxRet[best])}`);
         const fxRaw = pts[best].fx_rate;
-        if (fxRaw != null) lines.push(`USD→AUD ${Number(fxRaw).toFixed(4)} ${equitySignedPct(fxRet[best])}`);
+        if (fxRaw != null) lines.push(`USD→AUD ${equitySignedPct(fxRet[best])}`);
         EQUITY_BENCHMARKS.forEach((series) => {
           const audQuote = pts[best][`${series.audKey}_px`];
           const nativeQuote = pts[best][`${series.key}_px`];

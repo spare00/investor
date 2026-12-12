@@ -113,3 +113,15 @@ def test_exfx_skips_undated_marks_instead_of_guessing() -> None:
     assert out[2] == pytest.approx(1_020_000.0 - 600_000.0 * 0.04)
     # No dated rate anywhere → nothing to restate.
     assert exfx_series(sampled, usd, [None, None, None]) == [None] * 3
+
+
+def test_restated_rates_freeze_backward_at_first_dated_rate() -> None:
+    from app.performance.equity_chart import restated_rates
+
+    # Leading pre-evidence marks adopt the first dated rate so a restated
+    # USD series runs the whole window; dated marks keep their rate.
+    out = restated_rates([None, None, 1.40, 1.45, 1.43])
+    assert out == [1.40, 1.40, 1.40, 1.45, 1.43]
+    # No dated FX anywhere → nothing to restate against (native fallback).
+    assert restated_rates([None, None]) == [None, None]
+    assert restated_rates([]) == []

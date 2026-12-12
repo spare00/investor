@@ -38,9 +38,11 @@ LLM daily/monthly budget counters roll at **BNE midnight** (`OPERATOR_TIMEZONE`)
 
 Storage stays UTC; the dashboard **never shows UTC**. Money renders in the
 account's base currency (`A$` for AUD, per-row `US$` for USD positions) —
-there is no bare `$`. The equity chart restates USD ETF prices into AUD at
-the dated broker FX rate and overlays the ex-FX NAV series; the window
-decomposition (total / ex-FX / FX+rest) appears as chips under the total.
+there is no bare `$`. The equity chart is a percent-trend view: USD ETF
+prices are restated into AUD at the dated broker FX rate (frozen at the
+window's first dated print where evidence is older than 2026-10), the ex-FX
+NAV series and the USD→AUD rate are overlaid, and the window decomposition
+(total / ex-FX / FX+rest) appears as chips under the total.
 The overview day figure is the measured NAV move since the first mark of the
 UTC day (labelled `Today (UTC)`); broker-reported daily PnL is only shown
 when the broker supplied it.

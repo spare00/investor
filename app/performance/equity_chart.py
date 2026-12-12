@@ -117,6 +117,23 @@ def downsample_indices(count: int, *, max_points: int = 240) -> list[int]:
     return out
 
 
+def restated_rates(rates: list[float | None]) -> list[float | None]:
+    """AUD-restatement rates for USD series, smooth across missing evidence.
+
+    Where dated broker FX exists the rate is used as-is; marks before the
+    first dated evidence freeze at that first rate — the same convention the
+    ex-FX NAV series uses, applied backward — so a restated ETF line runs the
+    whole window instead of starting mid-chart. The frozen stretch has the
+    same shape as the native trend (a constant factor), and the note on the
+    chart says so. A window with no dated FX at all returns all ``None``
+    (no restatement is possible without inventing a rate).
+    """
+    base = next((r for r in rates if r is not None and float(r) > 0), None)
+    if base is None:
+        return list(rates)
+    return [float(r) if (r is not None and float(r) > 0) else base for r in rates]
+
+
 def exfx_series(
     sampled: list[tuple[datetime, float]],
     usd_assets: list[float | None],
