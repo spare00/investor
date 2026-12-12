@@ -18,6 +18,8 @@ def _env_defaults(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setenv("ENABLE_AUTOMATED_EXECUTION", "false")
     monkeypatch.setenv("ENABLE_EXTERNAL_DATA", "false")
     monkeypatch.setenv("ENABLE_MARKET_DATA_COLLECTION", "false")
+    monkeypatch.setenv("ENABLE_NEWS_COLLECTION", "false")
+    monkeypatch.setenv("NEWS_PROVIDER", "stub")
     monkeypatch.setenv("ENABLE_BROKER_CONNECTION", "false")
     monkeypatch.setenv("BROKER_PROVIDER", "mock")
     monkeypatch.setenv("BROKER_ENVIRONMENT", "paper")
