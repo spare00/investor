@@ -770,8 +770,77 @@ def resolve_market_provider(settings: Settings | None = None) -> Any:
     return FixtureMarketDataProvider()
 
 
+class IbkrNewsAdapter:
+    """Canonical adapter over the IB Gateway news provider."""
+
+    name = "ibkr"
+    version = "1.0.0"
+
+    async def fetch_news(
+        self,
+        *,
+        symbols: list[str] | None = None,
+        since: datetime | None = None,
+        limit: int = 50,
+        settings: Settings | None = None,
+    ) -> tuple[list[CanonicalNewsItem], ProviderRequestMeta]:
+        from app.collectors.news import IbkrNewsProvider
+        from app.providers.base import ProviderStatus
+
+        cfg = settings or get_settings()
+        now = datetime.now(UTC)
+        if not (
+            cfg.enable_external_data
+            and cfg.enable_news_collection
+            and cfg.news_provider.lower() == self.name
+        ):
+            return [], ProviderRequestMeta(
+                provider_name=self.name,
+                provider_version=self.version,
+                request_id=str(uuid4()),
+                request_started_at=now,
+                request_completed_at=now,
+                status=ProviderStatus.DISABLED,
+            )
+        provider = IbkrNewsProvider(settings=cfg)
+        raw, meta = await run_with_retry(
+            provider_name=self.name,
+            provider_version=self.version,
+            settings=cfg,
+            fn=lambda: provider.fetch_news(symbols=symbols, since=since, limit=limit),
+        )
+        items = []
+        for item in raw or []:
+            article_id = item.external_id or item.url or item.headline
+            items.append(
+                CanonicalNewsItem(
+                    as_of=item.published_at,
+                    collected_at=now,
+                    news_id=article_id,
+                    provider_article_id=item.external_id,
+                    headline=item.headline,
+                    source_name=item.source,
+                    source_url_reference=item.url,
+                    published_at=item.published_at,
+                    symbols=item.symbols,
+                    categories=[item.category] if item.category else [],
+                    importance=str(item.raw_payload.get("importance") or "normal"),
+                    provenance=Provenance(
+                        provider_name=self.name,
+                        provider_record_id=article_id,
+                        raw_payload_reference=f"ibkr:{article_id}",
+                        source_timestamp=item.published_at,
+                        collection_timestamp=now,
+                    ),
+                )
+            )
+        return items, meta
+
+
 def resolve_news_provider(settings: Settings | None = None) -> Any:
     cfg = settings or get_settings()
+    if cfg.enable_external_data and (cfg.news_provider or "").lower() == "ibkr":
+        return IbkrNewsAdapter()
     return NewsApiNewsAdapter() if cfg.enable_external_data else FixtureNewsProvider()
 
 

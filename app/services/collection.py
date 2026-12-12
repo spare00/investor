@@ -109,7 +109,9 @@ class DataCollectionService:
             real_news = (
                 self.settings.enable_external_data
                 and self.settings.enable_news_collection
-                and self.settings.news_provider.lower() == "newsapi"
+                # Any real provider counts, not just NewsAPI (IBKR Gateway news
+                # is the standing source here).
+                and self.settings.news_provider.lower() not in {"stub", "fixture"}
             )
             raw_news = (
                 await get_news_provider(settings=self.settings).fetch_news(

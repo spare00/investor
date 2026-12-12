@@ -78,6 +78,15 @@ class Settings(BaseSettings):
     ibkr_allow_live_ports: bool = False
     # Separate Gateway clientId for market-data polls (avoid clashing with broker client).
     ibkr_md_client_id: int = 11
+    # Separate Gateway clientId for news polls; news is per-conId so call shape
+    # is bounded by ibkr_news_symbol_cap * ibkr_news_per_symbol per cycle.
+    ibkr_news_client_id: int = 12
+    ibkr_news_symbol_cap: int = 40
+    ibkr_news_per_symbol: int = 8
+    ibkr_news_request_delay_seconds: float = 0.2
+    # Override the account's entitled news provider codes (comma/plus separated).
+    # Empty means auto-discover via reqNewsProviders (e.g. BRFG+BRFUPDN+DJNL).
+    ibkr_news_provider_codes: str = ""
 
     # LLM
     llm_base_url: str = "https://api.openai.com/v1"

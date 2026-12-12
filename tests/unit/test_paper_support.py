@@ -49,10 +49,11 @@ async def test_new_short_signal_and_exclusions(monkeypatch, session):
 
     updated, symbols = await run()
     assert symbols == {"QQQ"} and updated.symbol_actions[0].stop_loss == 90
+    from sqlalchemy import select
+
     from app.execution.firm_execution import materialize_cio_decision
     from app.models import OrderIntent
     from app.risk import PortfolioRiskView
-    from sqlalchemy import select
 
     monkeypatch.setattr(
         "app.execution.firm_execution.resolve_execution_prices",
