@@ -61,6 +61,15 @@ _ENTRY_ACTIONS = {
 }
 
 
+def _is_fixture_summary(item: object, provider_key: str = "provider") -> bool:
+    """True when a collected earnings/filing summary came from a fixture provider."""
+    from app.market.live_prices import is_simulation_price_provider
+
+    if isinstance(item, dict):
+        return is_simulation_price_provider(str(item.get(provider_key) or ""))
+    return is_simulation_price_provider(getattr(item, provider_key, None))
+
+
 def theses_from_quant(
     quant: QuantStrategistOutput,
     *,
@@ -350,6 +359,33 @@ class AgentPipeline:
         def _trace() -> TraceMetadata:
             return TraceMetadata(source_data_timestamp=as_of, book=book_payload)
 
+        # Live tape makes fixture fundamentals dishonest input, not neutral
+        # input: a real IBKR session reading canned "Q2 EPS 1.25" prints as
+        # facts would let fabricated fundamentals seep into MI analysis. The
+        # macro fixture is already excluded from regime on the same principle
+        # (see the benchmark-session-rules branch below).
+        live_tape = any(
+            str(m.provider or "").lower() == "ibkr" for m in collection.markets
+        )
+        if live_tape:
+            earnings = [
+                e for e in collection.earnings if not _is_fixture_summary(e, "provider")
+            ]
+            filings = [
+                f for f in collection.filings if not _is_fixture_summary(f, "provider")
+            ]
+            if len(earnings) != len(collection.earnings) or len(filings) != len(
+                collection.filings
+            ):
+                logger.info(
+                    "fixture_fundamentals_excluded_from_mi",
+                    earnings_removed=len(collection.earnings) - len(earnings),
+                    filings_removed=len(collection.filings) - len(filings),
+                )
+        else:
+            earnings = collection.earnings
+            filings = collection.filings
+
         mi_in = MarketIntelligenceInput(
             as_of=as_of,
             news_items=[
@@ -364,8 +400,8 @@ class AgentPipeline:
                 for n in collection.news
                 if not n.is_duplicate
             ],
-            earnings_summaries=collection.earnings,
-            sec_filings=collection.filings,
+            earnings_summaries=earnings,
+            sec_filings=filings,
             portfolio_symbols=[
                 p.symbol
                 for p in portfolio.positions
