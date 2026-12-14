@@ -163,12 +163,10 @@ async def test_collection_derives_indicators_from_stored_history(
     # Stored row carries the enrichment too.
     from sqlalchemy import select
 
-    stored = (
-        await session.execute(
-            select(MarketSnapshot)
-            .where(MarketSnapshot.provider == "history-ibkr")
-            .order_by(MarketSnapshot.created_at.desc())
-        )
+    stored = await session.execute(
+        select(MarketSnapshot)
+        .where(MarketSnapshot.provider == "history-ibkr")
+        .order_by(MarketSnapshot.created_at.desc())
     )
     row = stored.scalars().first()
     assert row is not None

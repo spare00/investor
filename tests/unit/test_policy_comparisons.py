@@ -179,7 +179,10 @@ def test_broker_identity_reconciliation_accepts_measured_fx_conversion_slop():
     row.payload["account"]["raw_account_values"][2]["value"] = "1.4995"
     inventory, slop_quality = snapshot_inventory(row)
     assert inventory is not None
-    assert abs(slop_quality["rounding_residual_aud"]) < slop_quality["gross_position_value_aud"] * 0.0025
+    assert (
+        abs(slop_quality["rounding_residual_aud"])
+        < slop_quality["gross_position_value_aud"] * 0.0025
+    )
 
     # 50bps off is not conversion slop — the mark is not a verified inventory.
     row.payload["account"]["raw_account_values"][2]["value"] = "1.4925"

@@ -105,9 +105,7 @@ def average_volume(
     if window <= 0 or min_sessions <= 0:
         return None
     volumes = [
-        float(p.volume)
-        for p in sessions[-window:]
-        if p.volume is not None and p.volume >= 0
+        float(p.volume) for p in sessions[-window:] if p.volume is not None and p.volume >= 0
     ]
     if len(volumes) < min_sessions:
         return None

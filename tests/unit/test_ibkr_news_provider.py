@@ -176,7 +176,10 @@ async def test_ibkr_news_respects_since_lookback_and_symbol_cap(
     provider = IbkrNewsProvider(settings=_settings(ibkr_news_symbol_cap=3))
     since = datetime(2026, 12, 11, 14, 30, tzinfo=UTC)
     await provider.fetch_news(
-        symbols=["A", "B", "C", "D", "E"], since=since, limit=50, settings=_settings(ibkr_news_symbol_cap=3)
+        symbols=["A", "B", "C", "D", "E"],
+        since=since,
+        limit=50,
+        settings=_settings(ibkr_news_symbol_cap=3),
     )
     assert len(fake.news_calls) == 3  # capped alphabetically
     assert all(c["start"] == "20261211-14:30:00" for c in fake.news_calls)
@@ -224,16 +227,17 @@ async def test_ibkr_news_gateway_down_returns_empty(monkeypatch: pytest.MonkeyPa
 @pytest.mark.asyncio
 async def test_ibkr_news_naive_publish_time_is_utc() -> None:
     naive = datetime(2026, 12, 12, 3, 15)  # no tzinfo, as IBKR returns them
-    item = (
-        IbkrNewsProvider(settings=_settings())
-        ._to_raw("NVDA", SimpleNamespace(headline="x", time=naive, providerCode="BRFG", articleId="a"))
+    item = IbkrNewsProvider(settings=_settings())._to_raw(
+        "NVDA", SimpleNamespace(headline="x", time=naive, providerCode="BRFG", articleId="a")
     )
     assert item is not None and item.published_at.tzinfo is not None
 
 
 def test_get_news_provider_and_resolver_wiring() -> None:
     assert isinstance(get_news_provider(name="ibkr", settings=_settings()), IbkrNewsProvider)
-    assert isinstance(get_news_provider(settings=_settings(news_provider="stub")), news_mod.StubNewsProvider)
+    assert isinstance(
+        get_news_provider(settings=_settings(news_provider="stub")), news_mod.StubNewsProvider
+    )
     adapter = resolve_news_provider(_settings())
     assert isinstance(adapter, IbkrNewsAdapter)
     assert resolve_news_provider(_settings(news_provider="newsapi")).name == "newsapi"

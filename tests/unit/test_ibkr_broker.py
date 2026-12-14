@@ -397,7 +397,6 @@ async def test_account_cash_evidence_uses_ibkr_native_currency_ledger_rows() -> 
         ("USD", "272472.63", "$LEDGER-CashBalance"),
     }
 
-
     # The API supplies no per-row timestamps, so ledger rows carry the fetch
     # delivery instant as broker_as_of — the stamp the inventory/FX evidence
     # gates need to date the FX read against the account mark.

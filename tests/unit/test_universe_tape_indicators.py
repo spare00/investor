@@ -126,13 +126,17 @@ async def test_ensure_watch_tape_persists_enriched_rows(
     from sqlalchemy import select
 
     row = (
-        await session.execute(
-            select(MarketSnapshot)
-            .where(MarketSnapshot.provider == "tape-ibkr")
-            .where(MarketSnapshot.symbol == "SPY")
-            .order_by(MarketSnapshot.created_at.desc())
+        (
+            await session.execute(
+                select(MarketSnapshot)
+                .where(MarketSnapshot.provider == "tape-ibkr")
+                .where(MarketSnapshot.symbol == "SPY")
+                .order_by(MarketSnapshot.created_at.desc())
+            )
         )
-    ).scalars().first()
+        .scalars()
+        .first()
+    )
     assert row is not None
     assert row.rsi_14 is not None
     assert row.sma_20 is not None

@@ -118,7 +118,11 @@ def _mark_dup(item: CanonicalNewsItem, method: str) -> CanonicalNewsItem:
     if item.quality is not None:
         overall = min(float(item.quality.overall), 0.2)
     quality = DataQualityBreakdown.model_validate(
-        {**(item.quality.model_dump() if item.quality else {}), "overall": overall, "issues": issues}
+        {
+            **(item.quality.model_dump() if item.quality else {}),
+            "overall": overall,
+            "issues": issues,
+        }
     )
     data["quality"] = quality.model_dump()
     return CanonicalNewsItem.model_validate(data)

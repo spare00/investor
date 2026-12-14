@@ -548,7 +548,9 @@ class PerformanceService:
                 "pair": "USD/AUD",
                 "start_rate": round(float(first_rate), 7),
                 "end_rate": round(float(last_rate), 7),
-                "change_pct": round((last_rate - first_rate) / first_rate, 6) if first_rate else None,
+                "change_pct": round((last_rate - first_rate) / first_rate, 6)
+                if first_rate
+                else None,
             }
         decomposition = None
         exfx_seen = [v for v in exfx if v is not None]

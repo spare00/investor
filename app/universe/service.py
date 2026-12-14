@@ -462,9 +462,7 @@ class UniverseService:
         try:
             from app.market.indicators import derive_indicators_for_markets
 
-            enriched = await derive_indicators_for_markets(
-                self.session, normalized, now=now
-            )
+            enriched = await derive_indicators_for_markets(self.session, normalized, now=now)
         except Exception:  # noqa: BLE001 — indicators are additive, never fail closed
             logger.exception("universe_tape_indicator_derive_failed")
         stored = 0

@@ -55,9 +55,7 @@ def measured_tape_regime(
 
     with_sma = [bar for bar in index_bars if bar.sma_20 is not None]
     if with_sma:
-        above = sum(
-            1 for bar in with_sma if (sma := bar.sma_20) is not None and bar.last >= sma
-        )
+        above = sum(1 for bar in with_sma if (sma := bar.sma_20) is not None and bar.last >= sma)
         share = above / len(with_sma)
         facts.append(f"trend: {above}/{len(with_sma)} index bars above sma20")
         if share >= 0.75:
@@ -66,9 +64,7 @@ def measured_tape_regime(
             score -= 1
 
     benchmark_bars = [bar for bar in index_bars if bar.symbol in benchmarks]
-    rsi_values = sorted(
-        bar.rsi_14 for bar in benchmark_bars if bar.rsi_14 is not None
-    )
+    rsi_values = sorted(bar.rsi_14 for bar in benchmark_bars if bar.rsi_14 is not None)
     if rsi_values:
         median_rsi = rsi_values[len(rsi_values) // 2]
         facts.append(f"momentum: median benchmark rsi14 {median_rsi:.0f}")

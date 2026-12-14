@@ -76,11 +76,7 @@ def _entry_allowlists_by_venue(
     for venue in enabled_venues(settings):
         base = set(settings.allowlist_for_venue(venue))
         if active:
-            base = {
-                sym
-                for sym in membership_symbols(settings, venue=venue.value)
-                if sym in active
-            }
+            base = {sym for sym in membership_symbols(settings, venue=venue.value) if sym in active}
         allowed[venue.value] = base
     return allowed
 

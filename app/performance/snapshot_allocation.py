@@ -185,7 +185,9 @@ def snapshot_inventory(snapshot: PortfolioSnapshot) -> tuple[dict[str, Any] | No
         "equity_aud": equity,
         "reported_cash_aud": cash,
         "accrued_cash_aud": accrued_total if accrued_present else None,
-        "gross_position_value_aud": gpv_value if (accrued_present and gpv_value is not None) else None,
+        "gross_position_value_aud": gpv_value
+        if (accrued_present and gpv_value is not None)
+        else None,
         "cash_aud": cash_aud,
         "rounding_residual_aud": residual,
         "positions": holdings,

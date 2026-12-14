@@ -427,7 +427,9 @@ def main(argv: list[str] | None = None) -> int:
 
     simulation = sub.add_parser("simulation")
     sim_sub = simulation.add_subparsers(dest="sim_cmd", required=True)
-    swing = sim_sub.add_parser("compare-short-stops", help="Replay one paper short-book long signal")
+    swing = sim_sub.add_parser(
+        "compare-short-stops", help="Replay one paper short-book long signal"
+    )
     swing.add_argument("--fixture", type=Path, required=True)
     sim_run = sim_sub.add_parser("run")
     sim_run.add_argument("--scenario", default="bull-market")

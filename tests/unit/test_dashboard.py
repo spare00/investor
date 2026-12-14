@@ -236,6 +236,7 @@ def test_dashboard_routes_exist() -> None:
             assert b"US$" in dash.content
             assert b"deploymentCard" in dash.content
             assert b"nav_day_change_pct" in dash.content
+
             async def _seed_snapshots() -> None:
                 from datetime import UTC, datetime, timedelta
                 from uuid import uuid4

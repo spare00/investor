@@ -364,19 +364,11 @@ class AgentPipeline:
         # facts would let fabricated fundamentals seep into MI analysis. The
         # macro fixture is already excluded from regime on the same principle
         # (see the benchmark-session-rules branch below).
-        live_tape = any(
-            str(m.provider or "").lower() == "ibkr" for m in collection.markets
-        )
+        live_tape = any(str(m.provider or "").lower() == "ibkr" for m in collection.markets)
         if live_tape:
-            earnings = [
-                e for e in collection.earnings if not _is_fixture_summary(e, "provider")
-            ]
-            filings = [
-                f for f in collection.filings if not _is_fixture_summary(f, "provider")
-            ]
-            if len(earnings) != len(collection.earnings) or len(filings) != len(
-                collection.filings
-            ):
+            earnings = [e for e in collection.earnings if not _is_fixture_summary(e, "provider")]
+            filings = [f for f in collection.filings if not _is_fixture_summary(f, "provider")]
+            if len(earnings) != len(collection.earnings) or len(filings) != len(collection.filings):
                 logger.info(
                     "fixture_fundamentals_excluded_from_mi",
                     earnings_removed=len(collection.earnings) - len(earnings),

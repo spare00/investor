@@ -59,8 +59,23 @@ def test_rsi_known_value() -> None:
     falling = [200.0 - i for i in range(20)]
     value = rsi_wilder(falling)
     assert value is not None and 0.0 <= value < 5.0
-    mixed = [100.0, 101.0, 100.5, 102.0, 101.5, 103.0, 102.5, 104.0, 103.5, 105.0,
-             104.5, 106.0, 105.5, 107.0, 106.5]
+    mixed = [
+        100.0,
+        101.0,
+        100.5,
+        102.0,
+        101.5,
+        103.0,
+        102.5,
+        104.0,
+        103.5,
+        105.0,
+        104.5,
+        106.0,
+        105.5,
+        107.0,
+        106.5,
+    ]
     value = rsi_wilder(mixed)
     assert value is not None and 40.0 < value < 100.0
 

@@ -249,9 +249,7 @@ def test_measured_tape_regime_preserves_session_only_verdict():
     regime, facts = measured_tape_regime(moves_pct={}, benchmarks=benchmarks)
     assert regime == MarketRegime.NEUTRAL and facts == []
     # Session spike alone still flips the label.
-    regime, facts = measured_tape_regime(
-        moves_pct={"SPY": 2.0, "QQQ": 2.4}, benchmarks=benchmarks
-    )
+    regime, facts = measured_tape_regime(moves_pct={"SPY": 2.0, "QQQ": 2.4}, benchmarks=benchmarks)
     assert regime == MarketRegime.RISK_ON
     assert facts == ["session: benchmarks all >= +1.5%"]
     regime, _ = measured_tape_regime(moves_pct={"SPY": -2.0, "QQQ": -2.4}, benchmarks=benchmarks)
@@ -312,9 +310,7 @@ def test_measured_tape_regime_stays_neutral_on_mixed_or_volatile_tape():
         _idx_bar("SPY", last=105.0, sma_20=100.0, rsi_14=62.0, atr_14=3.5),
         _idx_bar("QQQ", last=110.0, sma_20=104.0, rsi_14=60.0, atr_14=4.0),
     ]
-    regime, facts = measured_tape_regime(
-        moves_pct={}, benchmarks=benchmarks, index_bars=volatile
-    )
+    regime, facts = measured_tape_regime(moves_pct={}, benchmarks=benchmarks, index_bars=volatile)
     assert regime == MarketRegime.NEUTRAL
     assert any(fact.startswith("volatility: median benchmark atr14") for fact in facts)
 
