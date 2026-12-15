@@ -63,7 +63,9 @@ class BriefBudget:
 
 _LOCAL_BUDGET = BriefBudget(
     local=True,
-    news=None,
+    # MI's answer must fit its local output token cap; an uncapped wire pile
+    # made the 14B emit past the cap and truncate its JSON mid-string.
+    news=24,
     symbols=None,
     index_bars=None,
     events=None,
@@ -306,7 +308,9 @@ def market_intelligence_brief(payload: MarketIntelligenceInput) -> str:
     return _ask(
         "Which facts matter for this book? Cluster duplicates. No trade advice.",
         data,
-        "MarketIntelligenceOutput. <=8 market_events. facts one line each.",
+        "MarketIntelligenceOutput. <=6 market_events. facts one line each."
+        if budget.local
+        else "MarketIntelligenceOutput. <=8 market_events. facts one line each.",
     )
 
 

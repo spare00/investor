@@ -79,6 +79,34 @@ def test_market_intel_brief_is_question_plus_compact_news() -> None:
     assert len(text) < 2500
 
 
+def test_market_intel_brief_clips_local_wire_pile(monkeypatch) -> None:
+    """Local MI must not see an uncapped news list.
+
+    The 14B overran its output token cap on the first live wire pile and
+    truncated the events JSON; the local brief now clips like cloud and
+    asks for fewer events.
+    """
+    monkeypatch.setattr("app.agents.briefs.brief_budget", lambda: _LOCAL_BUDGET)
+    payload = MarketIntelligenceInput(
+        as_of=_now(),
+        news_items=[
+            NewsItemInput(
+                headline=f"Wire {i}",
+                source="ibkr",
+                published_at=_now(),
+                symbols=["SPY"],
+            )
+            for i in range(63)
+        ],
+        allowlist=["SPY"],
+        portfolio_symbols=[],
+    )
+    text = market_intelligence_brief(payload)
+    assert text.count("Wire ") == _LOCAL_BUDGET.news
+    assert '"n_news":63' in text
+    assert "<=6 market_events" in text
+
+
 def test_quant_brief_uses_bar_table_not_full_dump() -> None:
     payload = QuantStrategistInput(
         as_of=_now(),

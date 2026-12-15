@@ -50,7 +50,7 @@ def test_local_cio_uses_8k_decision_slot_capped_by_settings() -> None:
     assert cio.num_ctx_for(settings) == 8192
     assert mi.num_ctx_for(settings) == 8192
     assert cio.max_tokens_for(settings) == 700
-    assert mi.max_tokens_for(settings) == 500
+    assert mi.max_tokens_for(settings) == 700
 
 
 def test_roles_snapshot_marks_python_vs_ai() -> None:

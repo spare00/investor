@@ -99,7 +99,9 @@ ROLES: dict[AgentName, AgentRole] = {
         ai_owns="cluster events, importance 1-5, themes",
         skip_llm_when_local=False,
         num_ctx=4096,
-        max_tokens=500,
+        # 500 truncated the events JSON once real wires flowed; the brief
+        # now clips news and asks for <=6 events, and this is the headroom.
+        max_tokens=700,
         model_slot="fast",
     ),
     AgentName.MACRO_STRATEGIST: AgentRole(
