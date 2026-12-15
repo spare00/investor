@@ -2,7 +2,11 @@
 
 from __future__ import annotations
 
-from app.agents.llm_sanitize import coerce_enum_value, sanitize_llm_payload
+import json
+
+import pytest
+
+from app.agents.llm_sanitize import coerce_enum_value, salvage_truncated_json, sanitize_llm_payload
 from app.schemas.common import NewsCategory, Sentiment, TrendState, VolatilityState
 from app.schemas.market_intelligence import MarketIntelligenceOutput
 from app.schemas.quant_strategist import QuantStrategistOutput
@@ -11,6 +15,51 @@ from app.schemas.quant_strategist import QuantStrategistOutput
 def test_coerce_sentiment_case_and_synonym() -> None:
     assert coerce_enum_value(Sentiment, "Neutral") is Sentiment.NEUTRAL
     assert coerce_enum_value(Sentiment, "bullish") is Sentiment.POSITIVE
+
+
+def test_salvage_clean_json_passes_through() -> None:
+    assert salvage_truncated_json('{"a": 1}') == {"a": 1}
+
+
+def test_salvage_recovers_complete_members_from_mid_string_cut() -> None:
+    text = (
+        '{"events": [{"headline": "one"}, {"headline": "two"}, '
+        '{"headline": "three", "facts": ["partial'
+    )
+    out = salvage_truncated_json(text)
+    # The two whole events survive; the third keeps its completed values and
+    # drops the string the model was still writing.
+    assert out == {
+        "events": [
+            {"headline": "one"},
+            {"headline": "two"},
+            {"headline": "three"},
+        ]
+    }
+
+
+def test_salvage_keeps_partial_object_with_complete_values() -> None:
+    # Cut after a closed value string inside the third event: the two whole
+    # events survive plus the third's completed fields (required event fields
+    # are defaulted later by the sanitizer).
+    text = '{"events": [{"h": 1}, {"h": 2}, {"h": 3, "facts": ["done"], "x": "trunc'
+    out = salvage_truncated_json(text)
+    assert out["events"][0] == {"h": 1}
+    assert out["events"][1] == {"h": 2}
+    assert out["events"][2] == {"h": 3, "facts": ["done"]}
+
+
+def test_salvage_closes_open_arrays_and_objects() -> None:
+    text = '{"themes": ["a", "b", "c'
+    out = salvage_truncated_json(text)
+    assert out == {"themes": ["a", "b"]}
+
+
+def test_salvage_raises_when_nothing_completes() -> None:
+    with pytest.raises(json.JSONDecodeError):
+        salvage_truncated_json('{"trunc')
+    with pytest.raises(json.JSONDecodeError):
+        salvage_truncated_json("not json at all")
 
 
 def test_coerce_news_category_free_text() -> None:

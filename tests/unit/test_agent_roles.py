@@ -10,7 +10,7 @@ from app.agents.quant_strategist import QuantStrategistAgent
 from app.agents.risk_manager import RiskManagerAgent
 from app.agents.roles import ROLES, role_for, roles_snapshot
 from app.core.config import Settings
-from app.schemas.common import AgentName
+from app.schemas.common import AgentName, Sentiment
 from app.schemas.quant_strategist import BarSnapshot, QuantStrategistInput
 from app.schemas.risk_manager import PortfolioStateInput, RiskManagerInput
 from app.services.llm import StubLLMClient
@@ -276,3 +276,40 @@ async def test_cloud_llm_failure_does_not_use_local_rules() -> None:
     )
     with pytest.raises(AgentExecutionError):
         await MarketIntelligenceAgent(llm=Boom(), settings=cloud).run(payload)
+
+
+@pytest.mark.asyncio
+async def test_truncated_llm_output_is_salvaged_not_dropped() -> None:
+    """A local model cut mid-string by its token cap keeps its complete events.
+
+    Before the salvager this JSON failed to parse, the agent fell back to
+    fallback-rules, and every wire-level analysis was lost. The complete
+    prefix must survive as a real MI output.
+    """
+    from app.agents.market_intelligence import MarketIntelligenceAgent
+    from app.schemas.market_intelligence import MarketIntelligenceInput
+    from app.services.llm import LLMResponse
+
+    class Truncated(StubLLMClient):
+        async def complete_json(self, **kwargs):  # type: ignore[no-untyped-def]
+            await super().complete_json(**kwargs)
+            return LLMResponse(
+                content=(
+                    '{"events": [{"headline": "Fed holds", "source": "wsj",'
+                    ' "published_at": "2026-08-03T12:00:00+00:00", "symbols": ["SPY"],'
+                    ' "importance": 4, "sentiment": "neutral"},'
+                    ' {"headline": "CPI cools", "source": "wsj",'
+                    ' "published_at": "2026-08-03T12:05:00+00:00", "symbols": ["QQQ"],'
+                    ' "importance": 3, "sentiment": "pos'
+                ),
+                model="qwen2.5:14b-ctx",
+                raw={},
+            )
+
+    payload = MarketIntelligenceInput(as_of=NOW)
+    settings = Settings(llm_runtime="local", llm_api_key=None)
+    out = await MarketIntelligenceAgent(llm=Truncated(), settings=settings).run(payload)
+    assert out.trace.model_name != "fallback-rules"
+    assert len(out.market_events) == 2
+    assert out.market_events[0].headline == "Fed holds"
+    assert out.market_events[1].sentiment is Sentiment.NEUTRAL  # sanitized default

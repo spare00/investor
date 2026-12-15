@@ -13,7 +13,7 @@ from pydantic import BaseModel, ValidationError
 from tenacity import retry, retry_if_exception_type, stop_after_attempt, wait_fixed
 
 from app.agents.activity import mark_agent_finished, mark_agent_started
-from app.agents.llm_sanitize import sanitize_for_model, schema_enum_hint
+from app.agents.llm_sanitize import salvage_truncated_json, sanitize_for_model, schema_enum_hint
 from app.agents.prompts import LoadedPrompt, load_agent_prompt
 from app.core.config import Settings, get_settings
 from app.core.logging import get_logger
@@ -164,7 +164,18 @@ class BaseAgent[InputT: BaseModel, OutputT: BaseModel](ABC):
                 num_ctx=ctx if ctx > 0 else None,
                 timeout_seconds=timeout_s,
             )
-            data = json.loads(response.content)
+            try:
+                data = json.loads(response.content)
+            except json.JSONDecodeError:
+                # Local output caps can stop a model mid-string. The complete
+                # prefix is still usable analysis; recover it or re-raise.
+                data = salvage_truncated_json(response.content)
+                logger.warning(
+                    "agent_llm_output_salvaged",
+                    agent=self.name.value,
+                    run_id=str(run_id),
+                    chars=len(response.content),
+                )
             if not isinstance(data, dict):
                 raise ValueError("LLM content must be a JSON object")
             if not data:

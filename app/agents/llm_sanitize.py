@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 from datetime import UTC, datetime
 from enum import StrEnum
 from typing import Any
@@ -578,6 +579,78 @@ def _first_explicit_regime(out: dict[str, Any]) -> Any:
         if found:
             return found
     return None
+
+
+def salvage_truncated_json(text: str) -> Any:
+    """Parse an LLM JSON reply, recovering the complete prefix on truncation.
+
+    Local models stop at their output token cap anywhere — often inside a
+    quoted string — and ``json.loads`` rejects the cut text wholesale. The
+    complete values before the cut are still usable analysis: close what is
+    still open at the last complete value boundary and re-parse. Raises the
+    original ``json.JSONDecodeError`` when nothing complete can be recovered.
+    """
+    try:
+        return json.loads(text)
+    except json.JSONDecodeError as exc:
+        salvaged = _salvage_prefix(text)
+        if salvaged is None:
+            raise exc from None
+        return salvaged
+
+
+def _salvage_prefix(text: str) -> Any | None:
+    """Close a truncated JSON document at its last complete value, or None."""
+    stack: list[str] = []
+    in_string = False
+    escaped = False
+    after_colon = False
+    last_good = -1
+    last_good_stack: list[str] = []
+    for i, ch in enumerate(text):
+        if in_string:
+            if escaped:
+                escaped = False
+            elif ch == "\\":
+                escaped = True
+            elif ch == '"':
+                in_string = False
+                is_value = after_colon or (bool(stack) and stack[-1] == "[")
+                if is_value:
+                    j = i + 1
+                    while j < len(text) and text[j] in " \t\r\n":
+                        j += 1
+                    if j >= len(text) or text[j] in ",}]":
+                        last_good = i + 1
+                        last_good_stack = list(stack)
+            continue
+        if ch == '"':
+            in_string = True
+        elif ch == ":":
+            after_colon = True
+        elif ch in "{[":
+            stack.append(ch)
+            after_colon = False
+        elif ch in "}]":
+            if not stack:
+                return None
+            stack.pop()
+            after_colon = False
+            if stack:
+                last_good = i + 1
+                last_good_stack = list(stack)
+        elif ch == ",":
+            after_colon = False
+    if last_good < 0 or not last_good_stack:
+        return None
+    cut = text[:last_good].rstrip()
+    if cut.endswith(","):
+        cut = cut[:-1].rstrip()
+    cut += "".join("}" if b == "{" else "]" for b in reversed(last_good_stack))
+    try:
+        return json.loads(cut)
+    except json.JSONDecodeError:
+        return None
 
 
 def _agent_shape_fixes(out: dict[str, Any]) -> dict[str, Any]:
