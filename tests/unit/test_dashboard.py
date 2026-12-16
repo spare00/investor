@@ -212,6 +212,14 @@ def test_dashboard_routes_exist() -> None:
             assert b"Startup / Intraday Recovery" in dash.content
             assert b"Active Alerts" in dash.content
             assert b"Position Monitor / Hard Stops" in dash.content
+            assert b'data-tab="trades"' in dash.content
+            assert b'id="panel-trades"' in dash.content
+            assert b'id="tradeLogDates"' in dash.content
+            assert b'id="tradeLogFills"' in dash.content
+            assert b'id="tradeLogPnl"' in dash.content
+            assert b"function loadTradeLog" in dash.content
+            assert b"/performance/trade-log" in dash.content
+            assert b"Realized P&amp;L booked at settle" in dash.content
             summary = client.get("/dashboard/summary")
             assert summary.status_code == 200, summary.text
             body = summary.json()
@@ -230,6 +238,14 @@ def test_dashboard_routes_exist() -> None:
             picks = client.get("/dashboard/picks")
             assert picks.status_code == 200, picks.text
             assert "rows" in picks.json()
+            trade_log = client.get("/performance/trade-log")
+            assert trade_log.status_code == 200, trade_log.text
+            log_body = trade_log.json()
+            assert log_body["fills"] == []
+            assert log_body["closed_trades"] == []
+            assert "sessions" in log_body and "totals" in log_body
+            assert client.get("/performance/trade-log?date=not-a-date").status_code == 422
+            assert client.get("/performance/trade-log?date=2026-02-30").status_code == 400
             # Money layer: base-currency glyphs, deployment card data keys,
             # today's measured NAV window, and the FX anatomy hooks.
             assert b"A$" in dash.content

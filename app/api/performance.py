@@ -171,6 +171,17 @@ async def performance_trades(
     return await _svc(session).trade_metrics(start, end)
 
 
+@router.get("/performance/trade-log")
+async def performance_trade_log(
+    date: str | None = Query(default=None, pattern=r"^\d{4}-\d{2}-\d{2}$"),
+    session: AsyncSession = Depends(get_db_session),
+) -> dict[str, Any]:
+    try:
+        return await _svc(session).trade_log(date)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+
 @router.get("/performance/entry-funnel")
 async def performance_entry_funnel(
     period_start: datetime,

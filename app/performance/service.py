@@ -12,6 +12,7 @@ from enum import Enum
 from math import isfinite, prod
 from typing import Any
 from uuid import UUID, uuid4
+from zoneinfo import ZoneInfo
 
 from sqlalchemy import delete, desc, select, text
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -1155,6 +1156,142 @@ class PerformanceService:
             period_start=period_start,
             period_end=period_end,
         )
+
+    async def trade_log(self, day_key: str | None = None) -> dict[str, Any]:
+        """One session date's fills and per-symbol realized P&L.
+
+        Fills bucket by the venue's market-local session date (US → New York,
+        AU → Sydney) so the log lines up with the session_date the postmarket
+        settle stamps on trade_pnl rows. Realized P&L is the settle book in
+        venue currency: FX, dividends, and transfers are not mixed in.
+        """
+        from app.models import Execution, Order, TradePnL
+
+        day = str(day_key or "").strip()
+        pnl_rows = list((await self.session.execute(select(TradePnL))).scalars().all())
+        sessions = sorted(
+            {
+                str((r.payload or {}).get("session_date"))
+                for r in pnl_rows
+                if (r.payload or {}).get("session_date")
+            },
+            reverse=True,
+        )
+        if not day:
+            day = sessions[0] if sessions else datetime.now(UTC).date().isoformat()
+        try:
+            day_dt = date.fromisoformat(day)
+        except ValueError as exc:
+            raise ValueError(f"invalid_date:{day}") from exc
+
+        closed: list[dict[str, Any]] = []
+        totals: dict[str, dict[str, Any]] = {}
+        for row in pnl_rows:
+            payload = row.payload if isinstance(row.payload, dict) else {}
+            if str(payload.get("session_date") or "") != day:
+                continue
+            currency = str(payload.get("currency") or "USD")
+            entry = {
+                "symbol": row.symbol,
+                "venue": payload.get("venue"),
+                "currency": currency,
+                "gross_realized_pl": row.gross_realized_pl,
+                "net_realized_pl": row.net_realized_pl,
+                "fees": row.fees,
+                "method": row.method,
+                "conflict_with_broker": bool(row.conflict_with_broker),
+                "unknown_basis_count": int(payload.get("unknown_basis_count") or 0),
+                "pnl_unavailable": payload.get("pnl_unavailable"),
+                "booked_at": row.updated_at.isoformat() if row.updated_at else None,
+            }
+            closed.append(entry)
+            bucket = totals.setdefault(
+                currency,
+                {
+                    "fills": 0,
+                    "traded_value": 0.0,
+                    "commissions": 0.0,
+                    "gross_realized_pl": 0.0,
+                    "net_realized_pl": 0.0,
+                    "symbols": set(),
+                },
+            )
+            bucket["gross_realized_pl"] += float(row.gross_realized_pl or 0.0)
+            bucket["net_realized_pl"] += float(row.net_realized_pl or 0.0)
+            bucket["symbols"].add(row.symbol)
+
+        window_start = datetime.combine(day_dt - timedelta(days=1), time.min, tzinfo=UTC)
+        window_end = datetime.combine(day_dt + timedelta(days=2), time.min, tzinfo=UTC)
+        fill_rows = (
+            await self.session.execute(
+                select(Execution, Order)
+                .join(Order, Execution.order_id == Order.id)
+                .where(
+                    Execution.executed_at >= window_start,
+                    Execution.executed_at < window_end,
+                )
+            )
+        ).all()
+        fills: list[dict[str, Any]] = []
+        for execution, order in fill_rows:
+            payload = execution.raw_payload if isinstance(execution.raw_payload, dict) else {}
+            venue = str(payload.get("venue") or "US").upper()
+            tz = ZoneInfo("Australia/Sydney" if venue == "AU" else "America/New_York")
+            executed_at = _as_utc(execution.executed_at)
+            local = executed_at.astimezone(tz)
+            if local.date().isoformat() != day:
+                continue
+            currency = str(payload.get("currency") or ("AUD" if venue == "AU" else "USD"))
+            commission = payload.get("commission")
+            fills.append(
+                {
+                    "time": local.strftime("%H:%M:%S"),
+                    "utc": executed_at.isoformat(),
+                    "symbol": execution.symbol,
+                    "venue": venue,
+                    "side": getattr(order, "side", None),
+                    "qty": execution.qty,
+                    "price": execution.price,
+                    "value": round(float(execution.qty) * float(execution.price), 2),
+                    "commission": commission,
+                    "currency": currency,
+                    "broker_execution_id": execution.broker_execution_id,
+                }
+            )
+            bucket = totals.setdefault(
+                currency,
+                {
+                    "fills": 0,
+                    "traded_value": 0.0,
+                    "commissions": 0.0,
+                    "gross_realized_pl": 0.0,
+                    "net_realized_pl": 0.0,
+                    "symbols": set(),
+                },
+            )
+            bucket["fills"] += 1
+            bucket["traded_value"] += float(execution.qty) * float(execution.price)
+            if commission is not None:
+                bucket["commissions"] += float(commission)
+            bucket["symbols"].add(execution.symbol)
+        fills.sort(key=lambda item: item["utc"])
+        for bucket in totals.values():
+            bucket["symbols"] = sorted(bucket["symbols"])
+            for key in ("traded_value", "commissions"):
+                bucket[key] = round(bucket[key], 2)
+
+        return {
+            "date": day,
+            "sessions": sessions[:30],
+            "fills": fills,
+            "closed_trades": sorted(closed, key=lambda item: item["symbol"]),
+            "totals": totals,
+            "note": (
+                "Fills bucket by the venue's market-local session date. Realized "
+                "P&L is the postmarket-settle FIFO book in venue currency; FX, "
+                "dividends, and transfers are not included."
+            ),
+        }
 
     async def feedback(self) -> dict[str, Any]:
         """Method trials opened under this record. Reads them. Applies nothing."""

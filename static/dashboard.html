@@ -1160,6 +1160,7 @@
     <button class="tab" data-tab="office">Office</button>
     <button class="tab" data-tab="briefing">Briefing</button>
     <button class="tab" data-tab="performance">Performance</button>
+    <button class="tab" data-tab="trades">Trades</button>
     <button class="tab" data-tab="agents">Agents</button>
     <button class="tab" data-tab="operations">Operations</button>
     <button class="tab" data-tab="audit">Audit</button>
@@ -1339,6 +1340,24 @@
       <section>
         <h2>Execution Quality</h2>
         <div id="perfExecution" class="muted">Loading…</div>
+      </section>
+    </div>
+
+    <div id="panel-trades" class="tab-panel">
+      <section class="full">
+        <div class="chart-head">
+          <h2>Daily trade log</h2>
+          <div class="chart-periods" id="tradeLogDates"></div>
+        </div>
+        <div id="tradeLogSummary" class="muted" style="margin-top:0.45rem">Pick a session date…</div>
+      </section>
+      <section class="full">
+        <h2>Fills</h2>
+        <div id="tradeLogFills" class="muted">Loading…</div>
+      </section>
+      <section class="full">
+        <h2>Realized P&amp;L booked at settle</h2>
+        <div id="tradeLogPnl" class="muted">Loading…</div>
       </section>
     </div>
 
@@ -1690,6 +1709,9 @@
       if (name === "agents") {
         refreshAgentsTab().catch(() => {});
       }
+      if (name === "trades") {
+        loadTradeLog().catch(() => {});
+      }
     }
 
     document.getElementById("tabs").addEventListener("click", (e) => {
@@ -1968,6 +1990,89 @@
     function renderMount(id, html) {
       const el = document.getElementById(id);
       if (el) el.innerHTML = html;
+    }
+
+    async function loadTradeLog(day) {
+      const qs = day ? `?date=${encodeURIComponent(day)}` : "";
+      const log = await fetchJson(`/performance/trade-log${qs}`);
+      const dates = (log.sessions || []).slice(0, 14);
+      renderMount(
+        "tradeLogDates",
+        dates.length
+          ? dates
+              .map((d) =>
+                `<button type="button" class="${d === log.date ? "active" : ""}" onclick="loadTradeLog('${d}')">${d.slice(5)}</button>`,
+              )
+              .join("")
+          : `<span class="muted">no settled sessions yet</span>`,
+      );
+
+      const fills = log.fills || [];
+      const closed = log.closed_trades || [];
+      const totals = Object.entries(log.totals || {});
+      if (!fills.length && !closed.length) {
+        renderMount(
+          "tradeLogSummary",
+          `<span class="muted">No trades booked on ${esc(log.date)}.</span>`,
+        );
+      } else {
+        const cards = totals.map(([ccy, t]) => {
+          const net = Number(t.net_realized_pl);
+          return kpiCard(`${ccy} net realized`, fmtMoney(net, 2, ccy), {
+            tone: net >= 0 ? "good" : "bad",
+            sub: `${fmtNum(t.fills, 0)} fills · fees ${fmtMoney(t.commissions, 2, ccy)} · ${esc((t.symbols || []).join(" "))}`,
+          });
+        });
+        renderMount(
+          "tradeLogSummary",
+          kpiGrid(cards) + `<div class="muted" style="margin-top:0.45rem">${esc(log.note || "")}</div>`,
+        );
+      }
+
+      const fillHeaders = ["Time", "Venue", "Symbol", "Side", "Qty", "Price", "Value", "Fee", "Ccy"];
+      const fillRows = fills
+        .map(
+          (f) => `<tr>
+          <td>${esc(f.time)}</td>
+          <td>${esc(f.venue)}</td>
+          <td>${esc(f.symbol)}</td>
+          <td>${esc(String(f.side || "—").toUpperCase())}</td>
+          <td>${fmtNum(f.qty, 0)}</td>
+          <td>${fmtNum(f.price, 4)}</td>
+          <td>${fmtMoney(f.value, 2, f.currency)}</td>
+          <td>${f.commission == null ? "—" : fmtMoney(f.commission, 2, f.currency)}</td>
+          <td>${esc(f.currency)}</td>
+        </tr>`,
+        )
+        .join("");
+      renderMount("tradeLogFills", dataTable(fillHeaders, fillRows));
+
+      const pnlHeaders = ["Symbol", "Venue", "Ccy", "Gross P&L", "Net P&L", "Fees", "Method", "Notes"];
+      const pnlRows = closed
+        .map((t) => {
+          const notes = [];
+          if (t.unknown_basis_count) notes.push(`${fmtNum(t.unknown_basis_count, 0)} unknown-basis close`);
+          if (t.conflict_with_broker) notes.push("broker conflict");
+          if (t.pnl_unavailable) notes.push(String(t.pnl_unavailable));
+          return `<tr>
+          <td>${esc(t.symbol)}</td>
+          <td>${esc(t.venue || "—")}</td>
+          <td>${esc(t.currency)}</td>
+          <td>${fmtMoney(t.gross_realized_pl, 2, t.currency)}</td>
+          <td>${fmtMoney(t.net_realized_pl, 2, t.currency)}</td>
+          <td>${fmtMoney(t.fees, 2, t.currency)}</td>
+          <td>${esc(t.method || "—")}</td>
+          <td class="muted">${esc(notes.join(" · "))}</td>
+        </tr>`;
+        })
+        .join("");
+      renderMount(
+        "tradeLogPnl",
+        dataTable(pnlHeaders, pnlRows) +
+          (closed.length
+            ? `<div class="muted" style="margin-top:0.45rem">Booked by the postmarket settle (${esc(closed[0].booked_at || "")}).</div>`
+            : `<div class="muted" style="margin-top:0.45rem">Nothing settled yet — P&amp;L lands at the postmarket settle.</div>`),
+      );
     }
 
     function calibBars(buckets) {
